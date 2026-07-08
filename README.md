@@ -40,10 +40,15 @@ thousands of npz files regardless of size.
 
 ### Explore & compare
 
-- **Waveform explorer** — overlay individual waveforms or aggregate (mean ± 10–90%
-  band), **filtered** by operator / instruction index / file and **grouped by
-  class**. E.g. *"show every waveform where instruction 10 is a `sub`"* or
-  *"compare the mean trace of every operator"*.
+- **Waveform explorer** — two views over **full-resolution** recordings:
+  - **Full trace** — the entire recording (every sample, e.g. all 3500), one line
+    per file/recording, for comparing whole waveforms;
+  - **Single instruction window** — extract one instruction's window (at its real
+    sample position in the trace) and compare operators.
+
+  Both support overlay or aggregate (mean ± 10–90% band), **filtered** by operator
+  / instruction index / file and **grouped by class**. E.g. *"show every waveform
+  where instruction 10 is a `mov`"* or *"compare the mean trace of every file"*.
 - **Wavelet lab** — CWT **scalogram**, multilevel **DWT** decomposition, or the
   **wavelet-domain NICV** heatmap, over any filtered signal, with a choice of
   wavelets (`morl`, `mexh`, `gaus`, `cmor`, …, and `db/sym/coif` for DWT).
@@ -95,17 +100,22 @@ Upload `sample.zip` in the UI.
 
 Zapdos is defensive about the exact `traces` layout and auto-detects, per file:
 
-- **3-D `(n_instr, 25, S)`** in any axis order — already segmented per instruction;
-- **2-D `(25, n_instr·S)`** — 25 recordings of the whole sequence, split into
-  `n_instr` equal windows;
+- **2-D `(R, total)`** — `R` recordings of the whole instruction sequence (e.g.
+  `(2000, 3500)`), split into `n_instr` equal windows. *This is the common case.*
+- **3-D `(n_instr, R, S)`** in any axis order — already segmented per instruction;
 - **2-D `(n_instr, S)`** — one recording per instruction;
 - **1-D** — a single recording split into windows.
 
 `instructions` may be a unicode/0-d string, an object array of lines, or a
-`uint8` byte array; all decode to the newline-joined text. Every per-instruction
-segment is resampled to `ZAPDOS_N_POINTS` (default 192) so segments from
-different files pool into one NICV. The detected interpretation is shown on each
-dataset's **Overview** tab.
+`uint8` byte array; all decode to the newline-joined text.
+
+Two resolutions are used, both shown on the **Overview** tab:
+
+- **NICV** pools per-instruction windows resampled to `ZAPDOS_N_POINTS` (default
+  192) so windows from every file/position combine into one leakage curve;
+- the **explorer / wavelet lab** keep the **full recording at native resolution**
+  (up to `ZAPDOS_EXPLORER_MAX_POINTS`, default 4000) plus each instruction's real
+  sample boundaries — so you always see and analyse your actual samples.
 
 ---
 

@@ -128,8 +128,9 @@ def explorer_meta(upload_id: str):
 
 class WaveformQuery(BaseModel):
     filters: dict = {}
+    view: str = "full"             # full | instruction
     mode: str = "overlay"          # overlay | aggregate
-    group_by: str = "operator"     # operator | instr_index | file | none
+    group_by: str = "file"         # file | operator | instr_index | none
     max_traces: int = 300
     source: str = "mean"           # mean | recordings
 
@@ -138,7 +139,7 @@ class WaveformQuery(BaseModel):
 def query_waveforms(upload_id: str, q: WaveformQuery):
     if not storage.get_upload(upload_id):
         raise HTTPException(404, "upload not found")
-    return explorer.waveforms(upload_id, q.filters, q.mode, q.group_by,
+    return explorer.waveforms(upload_id, q.filters, q.view, q.mode, q.group_by,
                               q.max_traces, q.source)
 
 
@@ -151,7 +152,8 @@ class WaveletQuery(BaseModel):
     num_scales: int = 48
     level: Optional[int] = None
     filters: dict = {}
-    signal: str = "group_mean"     # "group_mean" or a store-row index
+    view: str = "full"             # full | instruction (which signal to build)
+    signal: str = "group_mean"
     max_signals_per_group: int = 60
 
 
@@ -172,7 +174,7 @@ def query_wavelet(upload_id: str, q: WaveletQuery):
             raise HTTPException(400, "need >= 2 operator groups; loosen the filter")
         return wavelets.wavelet_domain_nicv(groups, q.wavelet, q.num_scales)
 
-    sig = explorer.build_signal(upload_id, q.filters, q.signal)
+    sig = explorer.build_signal(upload_id, q.filters, q.view, q.signal)
     if sig is None:
         raise HTTPException(400, "no signal matched the filter")
     if q.kind == "dwt":

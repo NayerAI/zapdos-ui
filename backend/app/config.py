@@ -33,16 +33,20 @@ FRONTEND_DIR = BASE_DIR.parent / "frontend"
 # into one NICV computation.  ``None`` => infer from the first file processed.
 N_POINTS = _env_int("ZAPDOS_N_POINTS", 192)
 
-# Cap the number of per-instruction mean waveforms retained for the interactive
-# explorer.  NICV / SNR / MI are always computed over the *entire* dataset via a
-# streaming accumulator; this cap only bounds the in-browser exploration store.
-STORE_MEAN_CAP = _env_int("ZAPDOS_STORE_MEAN_CAP", 60_000)
-
-# For a subset of instructions we also keep a handful of the raw (un-averaged)
-# recordings so the explorer can show intra-instruction noise and the wavelet
-# lab has real single-shot signals to play with.
-STORE_RECS_CAP = _env_int("ZAPDOS_STORE_RECS_CAP", 20_000)
-RECORDINGS_KEPT = _env_int("ZAPDOS_RECORDINGS_KEPT", 8)
+# ---- Interactive explorer / wavelet store ----
+# The explorer works on FULL-resolution recordings (the whole trace across all
+# instructions), not the resampled per-instruction windows used for NICV.  These
+# caps bound the in-browser store; NICV/SNR/MI always use the entire dataset.
+#
+# Max samples kept per full trace for the explorer.  Traces longer than this are
+# downsampled for display only; shorter traces keep their native resolution.
+EXPLORER_MAX_POINTS = _env_int("ZAPDOS_EXPLORER_MAX_POINTS", 4000)
+# Per-file mean traces retained (one representative waveform per npz file).
+EXPLORER_FILES_CAP = _env_int("ZAPDOS_EXPLORER_FILES_CAP", 8_000)
+# Individual (un-averaged) full recordings retained across the whole dataset.
+EXPLORER_RECS_CAP = _env_int("ZAPDOS_EXPLORER_RECS_CAP", 1_500)
+# How many recordings per file are offered as candidates to the recording pool.
+EXPLORER_RECS_PER_FILE = _env_int("ZAPDOS_EXPLORER_RECS_PER_FILE", 40)
 
 # Template-attack (model based, Gaussian) settings.
 TEMPLATE_TOP_K = _env_int("ZAPDOS_TEMPLATE_TOP_K", 32)      # leaky samples used

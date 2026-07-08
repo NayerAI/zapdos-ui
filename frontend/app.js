@@ -243,9 +243,9 @@ function renderOverview() {
   const p = r.params || {};
   $("#interpretation").innerHTML = `
     <div class="kv"><span class="k">Trace → instruction layout</span><span><code>${esc(r.layout || "?")}</code></span></div>
-    <div class="kv"><span class="k">Samples per instruction</span><span>${r.n_points} (resampled)</span></div>
+    <div class="kv"><span class="k">NICV window per instruction</span><span>${r.n_points} samples (resampled, for NICV pooling)</span></div>
+    <div class="kv"><span class="k">Explorer trace resolution</span><span>${fmt(p.explorer_resolution)} samples (full recording, native)</span></div>
     <div class="kv"><span class="k">Files used / skipped</span><span>${fmt(r.num_npz)} / ${fmt(r.num_skipped)}</span></div>
-    <div class="kv"><span class="k">Explorer store cap</span><span>${fmt(p.store_mean_cap)} means, ${fmt(p.store_recs_cap)}×${p.recordings_kept} recordings</span></div>
     <div class="kv"><span class="k">Operator classes</span><span>${r.operators.map(esc).join(", ")}</span></div>`;
 }
 
@@ -335,24 +335,35 @@ function buildExplorerControls() {
   const row = $("#explorerControls");
   row.innerHTML = "";
 
+  row.appendChild(fieldSelect("exView", "View",
+    [["full", `Full trace (${fmt(m.n_points)} samples)`],
+     ["instruction", "Single instruction window"]]));
+
   const fOps = el("div", "field"); fOps.appendChild(el("label", null, "Operators"));
   fOps.appendChild(opMultiSelect("exOps", m.operators)); row.appendChild(fOps);
 
   const fInstr = el("div", "field");
-  fInstr.innerHTML = `<label>Instruction index (comma list, blank = any)</label>
-    <input id="exInstr" type="text" placeholder="e.g. 10, 11" />`;
+  fInstr.innerHTML = `<label>Instruction index (0–${m.instr_index_max}, comma list)</label>
+    <input id="exInstr" type="text" placeholder="e.g. 10" />`;
   row.appendChild(fInstr);
 
   row.appendChild(fieldSelect("exMode", "Mode",
     [["overlay", "Overlay individual"], ["aggregate", "Aggregate (mean ± band)"]]));
   row.appendChild(fieldSelect("exGroup", "Colour / group by",
-    [["operator", "operator"], ["instr_index", "instruction index"], ["file", "file"], ["none", "none"]]));
+    [["file", "file"], ["operator", "operator"], ["instr_index", "instruction index"], ["none", "none"]]));
   row.appendChild(fieldSelect("exSource", "Source",
-    [["mean", "per-instruction mean"], ["recordings", "raw recordings"]]));
+    [["mean", "per-file mean"], ["recordings", "raw recordings"]]));
 
   const fMax = el("div", "field");
   fMax.innerHTML = `<label>Max lines (overlay)</label><input id="exMax" type="number" value="300" min="1" max="1000" />`;
   row.appendChild(fMax);
+
+  // In full view the natural grouping is by file; in instruction view, by operator.
+  $("#exView").onchange = () => {
+    $("#exGroup").value = $("#exView").value === "instruction" ? "operator" : "file";
+    $("#exSource").querySelector("option[value=mean]").textContent =
+      $("#exView").value === "instruction" ? "per-instruction mean" : "per-file mean";
+  };
 
   $("#runExplorer").onclick = runExplorer;
   runExplorer();
@@ -378,8 +389,9 @@ async function runExplorer() {
     instr_indices: parseIntList($("#exInstr").value),
   };
   const body = {
-    filters, mode: $("#exMode").value, group_by: $("#exGroup").value,
-    source: $("#exSource").value, max_traces: Number($("#exMax").value) || 300,
+    filters, view: $("#exView").value, mode: $("#exMode").value,
+    group_by: $("#exGroup").value, source: $("#exSource").value,
+    max_traces: Number($("#exMax").value) || 300,
   };
   $("#explorerInfo").textContent = "loading…";
   try {
@@ -398,38 +410,48 @@ function drawExplorer(res, groupBy) {
   if (!res.available) { toast(res.reason || "no data", "err"); return; }
   const info = $("#explorerInfo");
   const time = res.time || [...Array(res.n_points).keys()];
+  const unit = res.view === "instruction" ? "instruction windows" : "traces";
   let traces = [];
 
   if (res.mode === "aggregate") {
     const cmap = groupColorMap(res.series.map((s) => s.group));
     res.series.forEach((s) => {
       const c = cmap[s.group];
-      // band
-      traces.push({ x: time.concat(time.slice().reverse()),
+      const x = s.x || time;
+      traces.push({ x: x.concat(x.slice().reverse()),
         y: s.upper.concat(s.lower.slice().reverse()),
         fill: "toself", fillcolor: hexA(c, .13), line: { width: 0 },
         hoverinfo: "skip", showlegend: false, name: s.group });
-      traces.push({ x: time, y: s.mean, mode: "lines", name: `${s.group} (n=${s.n})`,
+      traces.push({ x, y: s.mean, mode: "lines", name: `${s.group} (n=${s.n})`,
         line: { color: c, width: 2 } });
     });
-    info.textContent = `${res.series.length} groups · ${fmt(res.total_matched)} instructions matched`;
+    info.textContent = `${res.series.length} groups · ${fmt(res.total_matched)} ${unit} matched`;
   } else {
     const cmap = groupColorMap(res.series.map((s) => s.group));
     const seenGroup = {};
     res.series.forEach((s) => {
       const c = cmap[s.group];
       const showLeg = !seenGroup[s.group]; seenGroup[s.group] = true;
-      traces.push({ x: time, y: s.values, mode: "lines", name: s.group,
+      traces.push({ x: s.x || time, y: s.values, mode: "lines", name: s.group,
         legendgroup: s.group, showlegend: showLeg,
         line: { color: hexA(c, .55), width: 1 },
         hovertemplate: `${esc(s.label)}<extra>${esc(s.group)}</extra>` });
     });
-    info.textContent = `showing ${res.shown} of ${fmt(res.total_matched)} matched`;
+    info.textContent = `showing ${res.shown} of ${fmt(res.total_matched)} ${unit} matched`;
+  }
+
+  // Shade the target instruction window when a single index is filtered (full view).
+  const shapes = [];
+  if (res.highlight) {
+    shapes.push({ type: "rect", xref: "x", yref: "paper", y0: 0, y1: 1,
+      x0: res.highlight.start, x1: res.highlight.end,
+      fillcolor: "rgba(245,217,10,.10)", line: { width: 0 }, layer: "below" });
   }
   const showLegend = groupBy !== "none";
   Plotly.react("explorerChart", traces, baseLayout({
-    showlegend: showLegend,
-    xaxis: { ...AXIS, title: "sample" }, yaxis: { ...AXIS, title: "amplitude" },
+    showlegend: showLegend, shapes,
+    xaxis: { ...AXIS, title: res.view === "instruction" ? "sample (absolute position in trace)" : "sample" },
+    yaxis: { ...AXIS, title: "amplitude" },
   }), CONFIG);
 }
 
@@ -452,6 +474,9 @@ async function buildWaveletControls() {
 
   row.appendChild(fieldSelect("wvKind", "Transform",
     [["scalogram", "CWT scalogram"], ["dwt", "DWT levels"], ["nicv", "Wavelet-domain NICV"]]));
+
+  row.appendChild(fieldSelect("wvView", "Signal",
+    [["full", "Full trace"], ["instruction", "Instruction window"]]));
 
   const fWave = fieldSelect("wvWavelet", "Wavelet", state.waveletOpts.cwt.map((w) => [w, w]));
   row.appendChild(fWave);
@@ -491,6 +516,7 @@ async function runWavelet() {
     kind, wavelet: $("#wvWavelet").value,
     num_scales: Number($("#wvScales").value) || 48,
     level: kind === "dwt" ? (Number($("#wvScales").value) || null) : null,
+    view: $("#wvView").value,
     filters: { operators: selected("wvOps"), instr_indices: instr },
     signal: "group_mean",
   };
