@@ -1,0 +1,15 @@
+# Example Caddy config for putting Zapdos behind the shared `caddy_net`.
+# Caddy runs as its own service/container joined to the external `caddy_net`
+# network and reverse-proxies to the zapdos service by its compose name.
+#
+# Large uploads: raise the request body limit to fit multi-GB trace zips.
+
+zapdos.example.com {
+    encode zstd gzip
+
+    request_body {
+        max_size 5GB
+    }
+
+    reverse_proxy zapdos:8000
+}

@@ -1,0 +1,19 @@
+services:
+  zapdos:
+    build: .
+    env_file: app.env
+    restart: unless-stopped
+    # All persistent data (SQLite db, uploaded zips, analysis results) is written
+    # under /data inside the container, which is bind-mounted to ./data on the host.
+    volumes:
+      - ./data:/data/
+    # The app listens on :8000 inside the network. A Caddy reverse proxy on the
+    # shared caddy_net terminates TLS and proxies to zapdos:8000 (see Caddyfile.example).
+    expose:
+      - "8000"
+    networks:
+      - caddy_net
+
+networks:
+  caddy_net:
+    external: true

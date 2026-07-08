@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zapdos · Instruction Leakage Analysis</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9A%A1%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="vendor/plotly.min.js" charset="utf-8"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <span class="bolt">⚡</span>
+      <div>
+        <h1>Zapdos</h1>
+        <p>Instruction leakage analysis</p>
+      </div>
+    </div>
+
+    <label id="dropzone" for="fileInput" class="dropzone">
+      <input id="fileInput" type="file" accept=".zip" hidden />
+      <span class="dz-icon">⤴</span>
+      <span class="dz-main">Upload a <b>.zip</b> of npz traces</span>
+      <span class="dz-sub">drag &amp; drop or click</span>
+    </label>
+
+    <div id="uploadList" class="upload-list"></div>
+
+    <footer class="side-foot">
+      NICV · SNR · MI · template attack · wavelets
+    </footer>
+  </aside>
+
+  <main id="main">
+    <div id="empty" class="empty">
+      <div class="empty-inner">
+        <div class="empty-bolt">⚡</div>
+        <h2>Upload a dataset to begin</h2>
+        <p>A zip containing a directory of <code>.npz</code> files, each with
+           <code>traces</code> and <code>instructions</code>. Zapdos measures how
+           much the traces leak each instruction's <b>operator</b> — via NICV and
+           more — and lets you explore waveforms and wavelets by class.</p>
+      </div>
+    </div>
+
+    <section id="workspace" hidden>
+      <header id="ws-head">
+        <div>
+          <h2 id="ws-title">—</h2>
+          <div id="ws-sub" class="ws-sub"></div>
+        </div>
+        <div id="ws-actions">
+          <button id="deleteBtn" class="btn ghost danger">Delete</button>
+        </div>
+      </header>
+
+      <nav id="tabs" class="tabs">
+        <button data-tab="overview" class="tab active">Overview</button>
+        <button data-tab="leakage" class="tab">Leakage</button>
+        <button data-tab="explorer" class="tab">Waveform Explorer</button>
+        <button data-tab="wavelet" class="tab">Wavelet Lab</button>
+        <button data-tab="comments" class="tab">Comments <span id="commentBadge" class="badge" hidden>0</span></button>
+      </nav>
+
+      <div id="statusBanner" class="status-banner" hidden></div>
+
+      <!-- OVERVIEW -->
+      <div class="tab-panel" data-panel="overview">
+        <div id="statCards" class="stat-cards"></div>
+        <div class="card">
+          <h3>Operator distribution</h3>
+          <div id="opDistChart" class="chart tall"></div>
+        </div>
+        <div class="card">
+          <h3>How the data was interpreted</h3>
+          <div id="interpretation" class="interpretation"></div>
+        </div>
+      </div>
+
+      <!-- LEAKAGE -->
+      <div class="tab-panel" data-panel="leakage" hidden>
+        <div class="card">
+          <h3>NICV — operator leakage per sample</h3>
+          <p class="hint">Normalised Inter-Class Variance ∈ [0,1]. Peaks mark the
+             samples where the trace most reveals which operator is executing.</p>
+          <div class="metric-toggle" id="leakToggle">
+            <button data-metric="nicv" class="chip active">NICV</button>
+            <button data-metric="snr" class="chip">SNR</button>
+            <button data-metric="mi_bits" class="chip">MI (bits)</button>
+          </div>
+          <div id="nicvChart" class="chart tall"></div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Per-operator leakage (peak one-vs-rest NICV)</h3>
+            <div id="perOpChart" class="chart"></div>
+          </div>
+          <div class="card">
+            <h3>Template attack — operator recovery</h3>
+            <div id="attackStat" class="attack-stat"></div>
+            <div id="confusionChart" class="chart"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Mean trace per operator (templates)</h3>
+          <p class="hint">Averaged, class-conditional waveforms. Where they fan
+             apart is where the operator leaks.</p>
+          <div id="templatesChart" class="chart tall"></div>
+        </div>
+      </div>
+
+      <!-- EXPLORER -->
+      <div class="tab-panel" data-panel="explorer" hidden>
+        <div class="card controls">
+          <h3>Filter &amp; compare waveforms</h3>
+          <div class="control-row" id="explorerControls"></div>
+          <button id="runExplorer" class="btn primary">Plot</button>
+          <span id="explorerInfo" class="run-info"></span>
+        </div>
+        <div class="card">
+          <div id="explorerChart" class="chart xl"></div>
+        </div>
+      </div>
+
+      <!-- WAVELET -->
+      <div class="tab-panel" data-panel="wavelet" hidden>
+        <div class="card controls">
+          <h3>Wavelet lab</h3>
+          <div class="control-row" id="waveletControls"></div>
+          <button id="runWavelet" class="btn primary">Transform</button>
+          <span id="waveletInfo" class="run-info"></span>
+        </div>
+        <div class="card">
+          <div id="waveletChart" class="chart xl"></div>
+        </div>
+      </div>
+
+      <!-- COMMENTS -->
+      <div class="tab-panel" data-panel="comments" hidden>
+        <div class="card">
+          <h3>Notes on this dataset</h3>
+          <div class="comment-form">
+            <input id="commentAuthor" class="text-input" placeholder="Your name (optional)" />
+            <textarea id="commentBody" class="text-input" rows="3"
+                      placeholder="Add a comment about this upload…"></textarea>
+            <button id="addComment" class="btn primary">Add comment</button>
+          </div>
+          <div id="commentList" class="comment-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

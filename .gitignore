@@ -1,0 +1,21 @@
+# Data / persistence (mounted volume)
+/data/
+data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Node (only a symlink used for local screenshot tooling)
+node_modules/
+
+# Local scratch / test artifacts
+scratch_*
+scratch_data/
+*.zip
+!/frontend/vendor/*.js
+
+# OS
+.DS_Store
