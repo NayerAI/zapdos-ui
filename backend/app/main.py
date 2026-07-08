@@ -127,34 +127,48 @@ def explorer_meta(upload_id: str):
 
 
 class WaveformQuery(BaseModel):
-    filters: dict = {}
-    view: str = "full"             # full | instruction
+    clauses: list = []             # [{instr_index, operator?, operands:[{slot,value}]}]
+    aggregator: str = "mean"
     mode: str = "overlay"          # overlay | aggregate
-    group_by: str = "file"         # file | operator | instr_index | none
+    group_by: str = "file"         # file | operator | none
+    group_index: Optional[int] = None
     max_traces: int = 300
-    source: str = "mean"           # mean | recordings
 
 
 @app.post("/api/uploads/{upload_id}/waveforms")
 def query_waveforms(upload_id: str, q: WaveformQuery):
     if not storage.get_upload(upload_id):
         raise HTTPException(404, "upload not found")
-    return explorer.waveforms(upload_id, q.filters, q.view, q.mode, q.group_by,
-                              q.max_traces, q.source)
+    return explorer.waveforms(upload_id, q.clauses, q.aggregator, q.mode,
+                              q.group_by, q.group_index, q.max_traces)
+
+
+class TraceListQuery(BaseModel):
+    clauses: list = []
+
+
+@app.post("/api/uploads/{upload_id}/traces")
+def query_traces(upload_id: str, q: TraceListQuery):
+    if not storage.get_upload(upload_id):
+        raise HTTPException(404, "upload not found")
+    return explorer.list_traces(upload_id, q.clauses)
 
 
 # ---------------------------------------------------------------------------
 # Wavelet lab
 # ---------------------------------------------------------------------------
 class WaveletQuery(BaseModel):
-    kind: str = "scalogram"        # scalogram | dwt | nicv
+    kind: str = "scalogram"        # scalogram | dwt
     wavelet: str = "morl"
-    num_scales: int = 48
+    num_scales: int = 64
+    min_scale: Optional[float] = None
+    max_scale: Optional[float] = None
+    normalize: bool = False
+    logpower: bool = False
     level: Optional[int] = None
-    filters: dict = {}
-    view: str = "full"             # full | instruction (which signal to build)
-    signal: str = "group_mean"
-    max_signals_per_group: int = 60
+    aggregator: str = "mean"
+    file_index: Optional[int] = None    # a specific trace...
+    clauses: list = []                  # ...or the aggregate of a filtered set
 
 
 @app.get("/api/wavelets/options")
@@ -167,19 +181,17 @@ def query_wavelet(upload_id: str, q: WaveletQuery):
     if not storage.get_upload(upload_id):
         raise HTTPException(404, "upload not found")
 
-    if q.kind == "nicv":
-        groups = explorer.grouped_signals_by_operator(upload_id, q.filters,
-                                                       q.max_signals_per_group)
-        if len(groups) < 2:
-            raise HTTPException(400, "need >= 2 operator groups; loosen the filter")
-        return wavelets.wavelet_domain_nicv(groups, q.wavelet, q.num_scales)
-
-    sig = explorer.build_signal(upload_id, q.filters, q.view, q.signal)
+    if q.file_index is not None:
+        sig = explorer.signal_for_file(upload_id, q.file_index, q.aggregator)
+    else:
+        sig = explorer.signal_for_filter(upload_id, q.clauses, q.aggregator)
     if sig is None:
-        raise HTTPException(400, "no signal matched the filter")
+        raise HTTPException(400, "no signal matched the selection")
+
     if q.kind == "dwt":
         return wavelets.dwt_levels(sig, q.wavelet, q.level)
-    return wavelets.cwt_scalogram(sig, q.wavelet, q.num_scales)
+    return wavelets.cwt_scalogram(sig, q.wavelet, q.num_scales, q.min_scale,
+                                  q.max_scale, q.normalize, q.logpower)
 
 
 # ---------------------------------------------------------------------------

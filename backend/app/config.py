@@ -28,11 +28,6 @@ FRONTEND_DIR = BASE_DIR.parent / "frontend"
 # ---------------------------------------------------------------------------
 # Analysis parameters
 # ---------------------------------------------------------------------------
-# Every per-instruction trace segment is resampled (linear interpolation) to a
-# common length so that segments coming from different npz files can be pooled
-# into one NICV computation.  ``None`` => infer from the first file processed.
-N_POINTS = _env_int("ZAPDOS_N_POINTS", 192)
-
 # ---- Interactive explorer / wavelet store ----
 # The explorer works on FULL-resolution recordings (the whole trace across all
 # instructions), not the resampled per-instruction windows used for NICV.  These

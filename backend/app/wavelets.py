@@ -21,22 +21,30 @@ CWT_WAVELETS = ["morl", "mexh", "gaus1", "gaus2", "cgau1", "cmor1.5-1.0", "shan1
 DWT_WAVELETS = ["db4", "db8", "sym4", "sym8", "coif2", "db2", "db1", "haar", "bior2.2"]
 
 
-def _scales(num: int, n_points: int) -> np.ndarray:
+def _scales(num: int, n_points: int, min_scale=None, max_scale=None) -> np.ndarray:
     """A log-spaced scale vector spanning fine to coarse for ``n_points``."""
-    num = int(np.clip(num, 8, 128))
-    max_scale = max(4.0, n_points / 4.0)
-    return np.geomspace(1.0, max_scale, num)
+    num = int(np.clip(num, 8, 256))
+    lo = float(min_scale) if min_scale else 1.0
+    hi = float(max_scale) if max_scale else max(4.0, n_points / 4.0)
+    lo = max(0.5, lo)
+    hi = max(lo * 2, hi)
+    return np.geomspace(lo, hi, num)
 
 
-def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 48) -> dict:
-    """CWT scalogram (magnitude) of a 1-D ``signal``."""
+def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 64,
+                  min_scale=None, max_scale=None, normalize: bool = False,
+                  logpower: bool = False) -> dict:
+    """CWT scalogram (magnitude) of a 1-D ``signal`` with tunable scales."""
     signal = np.asarray(signal, dtype=np.float64).ravel()
     n = signal.size
-    scales = _scales(num_scales, n)
+    scales = _scales(num_scales, n, min_scale, max_scale)
     if wavelet not in CWT_WAVELETS:
         wavelet = "morl"
-    coeffs, freqs = pywt.cwt(signal, scales, wavelet)
+    sig = signal - signal.mean() if normalize else signal
+    coeffs, freqs = pywt.cwt(sig, scales, wavelet)
     power = np.abs(coeffs)
+    if logpower:
+        power = np.log1p(power)
     return {
         "wavelet": wavelet,
         "time": list(range(n)),
@@ -44,6 +52,7 @@ def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 4
         "frequencies": np.asarray(freqs).round(6).tolist(),
         "power": power.round(6).tolist(),          # shape (num_scales, n)
         "signal": signal.round(6).tolist(),
+        "peak_power": float(power.max()),
     }
 
 
@@ -67,67 +76,4 @@ def dwt_levels(signal: np.ndarray, wavelet: str = "db4", level: int | None = Non
         "approx": np.asarray(approx).round(6).tolist(),
         "details": [np.asarray(d).round(6).tolist() for d in details],
         "detail_labels": [f"D{level - i}" for i in range(len(details))],
-    }
-
-
-def wavelet_domain_nicv(
-    groups: Dict[str, np.ndarray],
-    wavelet: str = "morl",
-    num_scales: int = 40,
-) -> dict:
-    """NICV over the CWT plane: leakage as a function of (scale, time).
-
-    ``groups`` maps operator -> array of signals ``(n_i, n_points)``.  For every
-    signal we take the CWT magnitude, then compute NICV of each (scale, time)
-    coefficient across all signals grouped by operator.
-    """
-    ops = [op for op, arr in groups.items() if len(arr) > 0]
-    if len(ops) < 2:
-        return {"available": False, "reason": "need >= 2 operator groups with signals"}
-
-    n_points = int(next(iter(groups.values())).shape[1])
-    scales = _scales(num_scales, n_points)
-    if wavelet not in CWT_WAVELETS:
-        wavelet = "morl"
-
-    shape = (len(scales), n_points)
-    total_n = 0
-    gsum = np.zeros(shape)
-    gsumsq = np.zeros(shape)
-    class_sum: Dict[str, np.ndarray] = {}
-    class_cnt: Dict[str, int] = {}
-    freqs_out = None
-
-    for op in ops:
-        arr = np.asarray(groups[op], dtype=np.float64)
-        csum = np.zeros(shape)
-        for sig in arr:
-            coeffs, freqs = pywt.cwt(sig, scales, wavelet)
-            freqs_out = freqs
-            power = np.abs(coeffs)
-            csum += power
-            gsum += power
-            gsumsq += power * power
-        class_sum[op] = csum
-        class_cnt[op] = len(arr)
-        total_n += len(arr)
-
-    gmean = gsum / total_n
-    gvar = np.maximum(gsumsq / total_n - gmean * gmean, config.EPS)
-    between = np.zeros(shape)
-    for op in ops:
-        between += class_sum[op] ** 2 / class_cnt[op]
-    between = np.maximum(between / total_n - gmean * gmean, 0.0)
-    nicv = np.clip(between / gvar, 0.0, 1.0)
-
-    return {
-        "available": True,
-        "wavelet": wavelet,
-        "time": list(range(n_points)),
-        "scales": scales.round(4).tolist(),
-        "frequencies": np.asarray(freqs_out).round(6).tolist(),
-        "nicv": nicv.round(6).tolist(),            # (num_scales, n_points)
-        "operators": ops,
-        "counts": {op: class_cnt[op] for op in ops},
-        "peak_nicv": float(nicv.max()),
     }

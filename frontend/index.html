@@ -81,9 +81,22 @@
       <!-- LEAKAGE -->
       <div class="tab-panel" data-panel="leakage" hidden>
         <div class="card">
-          <h3>NICV — operator leakage per sample</h3>
-          <p class="hint">Normalised Inter-Class Variance ∈ [0,1]. Peaks mark the
-             samples where the trace most reveals which operator is executing.</p>
+          <h3>NICV class — what leaks, and where</h3>
+          <p class="hint">Pick what labels each trace (e.g. the operator of a
+             chosen instruction). NICV is computed over the <b>whole trace</b>, so
+             the curve shows <b>where</b> in the recording that field leaks.</p>
+          <div class="control-row">
+            <div class="field" style="flex:1;min-width:320px">
+              <label>NICV class definition (sorted by peak leakage)</label>
+              <select id="classDefSelect"></select>
+            </div>
+            <div class="field">
+              <label>&nbsp;</label>
+              <span id="classDefInfo" class="run-info"></span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
           <div class="metric-toggle" id="leakToggle">
             <button data-metric="nicv" class="chip active">NICV</button>
             <button data-metric="snr" class="chip">SNR</button>
@@ -93,19 +106,19 @@
         </div>
         <div class="grid-2">
           <div class="card">
-            <h3>Per-operator leakage (peak one-vs-rest NICV)</h3>
+            <h3>Per-class leakage (peak one-vs-rest NICV)</h3>
             <div id="perOpChart" class="chart"></div>
           </div>
           <div class="card">
-            <h3>Template attack — operator recovery</h3>
+            <h3>Template attack — class recovery</h3>
             <div id="attackStat" class="attack-stat"></div>
             <div id="confusionChart" class="chart"></div>
           </div>
         </div>
         <div class="card">
-          <h3>Mean trace per operator (templates)</h3>
-          <p class="hint">Averaged, class-conditional waveforms. Where they fan
-             apart is where the operator leaks.</p>
+          <h3>Mean trace per class (templates)</h3>
+          <p class="hint">Averaged, class-conditional full traces. Where they fan
+             apart is where the selected field leaks.</p>
           <div id="templatesChart" class="chart tall"></div>
         </div>
       </div>
@@ -113,10 +126,22 @@
       <!-- EXPLORER -->
       <div class="tab-panel" data-panel="explorer" hidden>
         <div class="card controls">
-          <h3>Filter &amp; compare waveforms</h3>
+          <h3>Aggregated traces</h3>
+          <p class="hint">Each instruction sequence (file) is collapsed over its
+             recordings by the chosen aggregator, then plotted. Add filters to
+             restrict which sequences are shown.</p>
           <div class="control-row" id="explorerControls"></div>
-          <button id="runExplorer" class="btn primary">Plot</button>
-          <span id="explorerInfo" class="run-info"></span>
+          <div class="filters">
+            <div class="filters-head">
+              <span>Filters — all must match</span>
+              <button id="exAddClause" class="btn ghost small">+ Add filter</button>
+            </div>
+            <div id="exClauses" class="clause-list"></div>
+          </div>
+          <div class="controls-actions">
+            <button id="runExplorer" class="btn primary">Plot</button>
+            <span id="explorerInfo" class="run-info"></span>
+          </div>
         </div>
         <div class="card">
           <div id="explorerChart" class="chart xl"></div>
@@ -128,11 +153,34 @@
         <div class="card controls">
           <h3>Wavelet lab</h3>
           <div class="control-row" id="waveletControls"></div>
-          <button id="runWavelet" class="btn primary">Transform</button>
-          <span id="waveletInfo" class="run-info"></span>
+          <div class="filters">
+            <div class="filters-head">
+              <span>Filters — all must match</span>
+              <button id="wvAddClause" class="btn ghost small">+ Add filter</button>
+            </div>
+            <div id="wvClauses" class="clause-list"></div>
+          </div>
+          <div class="controls-actions">
+            <button id="wvApply" class="btn primary">Apply filter</button>
+            <span id="waveletInfo" class="run-info"></span>
+          </div>
         </div>
-        <div class="card">
-          <div id="waveletChart" class="chart xl"></div>
+        <div class="wv-layout">
+          <div class="card wv-tracelist">
+            <h3>Traces <span id="wvTraceCount" class="run-info"></span></h3>
+            <div id="wvTraceList" class="trace-list"></div>
+          </div>
+          <div class="card wv-scalo">
+            <div id="wvScaloTitle" class="scalo-title">Select a trace to view its scalogram</div>
+            <div id="waveletChart" class="chart xl"></div>
+          </div>
+        </div>
+        <div class="card" id="wvCompareCard" hidden>
+          <div class="cmp-head">
+            <h3>Comparison</h3>
+            <button id="wvClearCompare" class="btn ghost small">clear</button>
+          </div>
+          <div id="wvCompareGrid" class="compare-grid"></div>
         </div>
       </div>
 

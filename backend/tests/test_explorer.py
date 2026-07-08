@@ -1,8 +1,9 @@
-"""End-to-end test: full-resolution explorer store on a whole-sequence layout.
+"""End-to-end test: aggregator store, clause filtering, and selectable NICV class.
 
 Reproduces the real-data case — traces shaped (R, n_instr*S) recording a whole
-20-instruction sequence — and checks that the explorer returns full-length
-traces (not a single ~S-sample instruction window).
+20-instruction sequence where instruction 10 varies (nop/mov/adcs/sbcs) — and
+checks aggregators, operator/operand filters, full-length signals, and that the
+"operator @ instr 10" class definition is the top leakage class.
 """
 import io
 import os
@@ -14,32 +15,33 @@ from pathlib import Path
 import numpy as np
 
 
-def _make_zip(path, n_files=4, n_instr=20, seg=175, recordings=30):
-    ops_per_file = [["nop"] * n_instr for _ in range(n_files)]
-    # position 10 varies: nop / mov / adcs / sbcs
-    variants = ["nop", "mov", "adcs", "sbcs"]
+def _make_zip(path, n_files=4, n_instr=20, seg=175, recordings=40):
+    variants = [("nop", []), ("mov", ["r6", "r3"]), ("adcs", ["r6", "r3"]), ("sbcs", ["r6", "r3"])]
     with zipfile.ZipFile(path, "w") as zf:
         for f in range(n_files):
-            ops_per_file[f][10] = variants[f % len(variants)]
-            lines = [o if o == "nop" else f"{o} r6, r3" for o in ops_per_file[f]]
+            op, operands = variants[f % len(variants)]
+            lines = ["nop"] * n_instr
+            lines[10] = op if not operands else f"{op} {operands[0]}, {operands[1]}"
             text = "\n".join(lines)
             rng = np.random.default_rng(f)
-            total = n_instr * seg
-            traces = rng.standard_normal((recordings, total)).astype(np.float32)
+            traces = rng.standard_normal((recordings, n_instr * seg)).astype(np.float32)
+            # inject an operator-dependent bump into instruction 10's window
+            bump = (f + 1) * 2.0
+            traces[:, 10 * seg:11 * seg] += bump
             buf = io.BytesIO()
             np.savez_compressed(buf, traces=traces, instructions=np.array(text))
             zf.writestr(f"ds/trace_{f}.npz", buf.getvalue())
 
 
-def test_full_resolution_explorer(tmp_path=None):
+def test_aggregator_store_and_class_defs():
     tmp = Path(tempfile.mkdtemp())
     os.environ["ZAPDOS_DATA_DIR"] = str(tmp)
-    # import AFTER setting the data dir so config picks it up
     import importlib
     from backend.app import config as _cfg
     importlib.reload(_cfg)
-    from backend.app import storage, jobs, explorer
-    importlib.reload(storage); importlib.reload(jobs); importlib.reload(explorer)
+    from backend.app import storage, leakage, jobs, explorer
+    for m in (storage, leakage, jobs, explorer):
+        importlib.reload(m)
 
     n_instr, seg = 20, 175
     zpath = tmp / "in.zip"
@@ -50,29 +52,39 @@ def test_full_resolution_explorer(tmp_path=None):
     shutil.copy(zpath, storage.upload_dir(uid) / "upload.zip")
     jobs.process_upload(uid)
 
+    res = storage.load_results(uid)
+    assert res["n_points"] == n_instr * seg                    # full trace
+    assert res["default_class_def"] == "op@10"                 # instr 10 leaks most
+    top = res["class_defs"][0]
+    assert set(top["classes"]) == {"nop", "mov", "adcs", "sbcs"}
+    assert top["peak_nicv"] > 0.5                              # strong injected leak
+    assert 10 * seg <= top["peak_sample"] < 11 * seg          # peak in instr-10 window
+
     meta = explorer.get_meta(uid)
-    assert meta["n_points"] == n_instr * seg          # full trace, not a window
-    assert meta["instr_index_max"] == n_instr - 1
-    assert set(meta["operators"]) == {"nop", "mov", "adcs", "sbcs"}
+    assert set(meta["aggregators"]) == set(leakage.AGGREGATORS)
 
-    # full view returns full-length traces
-    full = explorer.waveforms(uid, {}, view="full", mode="overlay", group_by="file")
-    assert full["n_points"] == n_instr * seg
-    assert len(full["series"][0]["values"]) == n_instr * seg
+    # aggregator selection returns full-length traces, one per file
+    for agg in ("mean", "median", "first"):
+        w = explorer.waveforms(uid, [], aggregator=agg, mode="overlay", group_by="file")
+        assert len(w["series"]) == 4
+        assert len(w["series"][0]["values"]) == n_instr * seg
 
-    # instruction view for index 10 places the window at its real position
-    instr = explorer.waveforms(uid, {"instr_indices": [10]}, view="instruction",
-                               mode="overlay", group_by="operator")
-    xs = instr["series"][0]["x"]
-    assert xs[0] == 10 * seg and len(xs) == seg
-    groups = {s["group"] for s in instr["series"]}
-    assert groups == {"nop", "mov", "adcs", "sbcs"}
+    # operator + operand clause
+    cl = [{"instr_index": 10, "operator": "mov", "operands": [{"slot": 1, "value": "r3"}]}]
+    w = explorer.waveforms(uid, cl, aggregator="mean")
+    assert w["total_matched"] == 1
+
+    # trace listing + per-file signal
+    lt = explorer.list_traces(uid, [{"instr_index": 10, "operator": "adcs"}])
+    assert lt["total"] == 1
+    sig = explorer.signal_for_file(uid, lt["items"][0]["index"], "mean")
+    assert sig is not None and sig.size == n_instr * seg
 
     shutil.rmtree(tmp, ignore_errors=True)
     os.environ.pop("ZAPDOS_DATA_DIR", None)
-    print("ok test_full_resolution_explorer")
+    print("ok test_aggregator_store_and_class_defs")
 
 
 if __name__ == "__main__":
-    test_full_resolution_explorer()
+    test_aggregator_store_and_class_defs()
     print("all explorer tests passed")

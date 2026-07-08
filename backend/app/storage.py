@@ -180,21 +180,15 @@ def load_results(upload_id: str) -> Optional[dict]:
         return json.load(f)
 
 
-def save_store(upload_id: str, store_mean: np.ndarray, store_recs: np.ndarray,
-               manifest: dict) -> None:
+def save_store(upload_id: str, store_agg: np.ndarray, _unused, manifest: dict) -> None:
+    """Persist the per-file aggregator stacks ``(F, n_agg, L)`` and manifest."""
     d = upload_dir(upload_id)
-    np.save(d / "store_mean.npy", store_mean.astype(np.float32))
-    np.save(d / "store_recs.npy", store_recs.astype(np.float32))
+    np.save(d / "store_agg.npy", store_agg.astype(np.float32))
     np.savez(d / "manifest.npz", **manifest)
 
 
-def load_store_mean(upload_id: str) -> Optional[np.ndarray]:
-    p = upload_dir(upload_id) / "store_mean.npy"
-    return np.load(p, mmap_mode="r") if p.exists() else None
-
-
-def load_store_recs(upload_id: str):
-    p = upload_dir(upload_id) / "store_recs.npy"
+def load_store_agg(upload_id: str) -> Optional[np.ndarray]:
+    p = upload_dir(upload_id) / "store_agg.npy"
     return np.load(p, mmap_mode="r") if p.exists() else None
 
 

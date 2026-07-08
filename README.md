@@ -22,36 +22,41 @@ segments the trace per instruction, extracts each instruction's **operator**
 (the first token — `add`, `nop`, `ldr`, …), and asks: *how much does the trace
 reveal which operator ran?*
 
-### Metrics
+### Metrics — with a **selectable NICV class**
+
+You choose *what labels each trace*, and NICV is computed **over the whole trace**
+so the curve shows **where** in the recording that field leaks. Candidate class
+definitions are discovered automatically (any instruction position whose
+operator — or operand — takes ≥2 values), ranked by peak leakage. E.g. pick
+*"operator @ instruction 10"* and see a sharp NICV peak at the sample where that
+instruction executes.
 
 | Metric | What it tells you |
 |---|---|
-| **NICV** (Normalised Inter-Class Variance) | Primary leakage curve per sample, ∈ [0,1]. `Var(E[X\|op]) / Var(X)`. Peaks = samples that most reveal the operator. |
-| **SNR** | Signal-to-noise ratio per sample, `Var(E[X\|op]) / E[Var(X\|op)]` — monotonic with NICV, familiar to SCA practitioners. |
-| **Mutual information (bits)** | Gaussian estimate `-½·log₂(1 − NICV)` — leakage in bits. |
-| **Per-operator NICV** | One-vs-rest peak NICV per operator: which operators stick out most. |
-| **Template attack** | Balanced operator-recovery accuracy of a Gaussian template classifier (model-based, top-K leaky samples) with a confusion matrix, vs. the `1/C` random baseline. |
-| **Class templates** | Mean trace per operator, overlaid — where they fan apart is where leakage lives. |
-| **Wavelet-domain NICV** | NICV across the CWT **(scale × time)** plane — *where in time-frequency* the operator leaks. |
+| **NICV** (Normalised Inter-Class Variance) | Full-trace leakage curve, ∈ [0,1]. `Var(E[X\|class]) / Var(X)`. Peaks = samples that most reveal the chosen field. |
+| **SNR** | `Var(E[X\|class]) / E[Var(X\|class)]` — monotonic with NICV. |
+| **Mutual information (bits)** | Gaussian estimate `-½·log₂(1 − NICV)`. |
+| **Per-class NICV** | One-vs-rest peak NICV per class value. |
+| **Template attack** | Balanced class-recovery accuracy of a Gaussian template classifier + confusion matrix, vs. the `1/C` baseline. |
+| **Class templates** | Mean full trace per class value, overlaid. |
 
-All of NICV/SNR/MI are computed by **streaming** the whole dataset once with
-per-class running moments (`O(operators × samples)` memory), so it scales to
-thousands of npz files regardless of size.
+NICV moments are accumulated **per file** (one pass over its recordings) and
+distributed to every candidate class definition, so a whole dataset is analysed
+in one streaming pass with small memory.
 
 ### Explore & compare
 
-- **Waveform explorer** — two views over **full-resolution** recordings:
-  - **Full trace** — the entire recording (every sample, e.g. all 3500), one line
-    per file/recording, for comparing whole waveforms;
-  - **Single instruction window** — extract one instruction's window (at its real
-    sample position in the trace) and compare operators.
-
-  Both support overlay or aggregate (mean ± 10–90% band), **filtered** by operator
-  / instruction index / file and **grouped by class**. E.g. *"show every waveform
-  where instruction 10 is a `mov`"* or *"compare the mean trace of every file"*.
-- **Wavelet lab** — CWT **scalogram**, multilevel **DWT** decomposition, or the
-  **wavelet-domain NICV** heatmap, over any filtered signal, with a choice of
-  wavelets (`morl`, `mexh`, `gaus`, `cmor`, …, and `db/sym/coif` for DWT).
+- **Waveform explorer** — plots one **aggregated full-resolution trace per file**.
+  Choose the **aggregator** over the recordings (mean / median / first / last /
+  min / max / std). **Add/remove filter clauses** on the instruction sequence —
+  operator *and/or* operands at a chosen instruction index, ANDed together (e.g.
+  *"instruction 10 = `mov` with operand 2 = `r3`"*). Overlay or aggregate
+  (mean ± 10–90% band); colour by file or by the operator at a chosen position.
+- **Wavelet lab** — the same aggregator + filters produce a **list of matching
+  traces**; click one to see its **CWT scalogram** or **multilevel DWT**. Tunable
+  wavelet (`morl`, `mexh`, `gaus`, `cmor`, …; `db/sym/coif` for DWT), scale count
+  and range, mean-centering and log-power. **Mark traces as "compare"** to view
+  several scalograms side by side.
 - **Comments** — attach notes to each uploaded dataset.
 
 ---
@@ -109,23 +114,23 @@ Zapdos is defensive about the exact `traces` layout and auto-detects, per file:
 `instructions` may be a unicode/0-d string, an object array of lines, or a
 `uint8` byte array; all decode to the newline-joined text.
 
-Two resolutions are used, both shown on the **Overview** tab:
-
-- **NICV** pools per-instruction windows resampled to `ZAPDOS_N_POINTS` (default
-  192) so windows from every file/position combine into one leakage curve;
-- the **explorer / wavelet lab** keep the **full recording at native resolution**
-  (up to `ZAPDOS_EXPLORER_MAX_POINTS`, default 4000) plus each instruction's real
-  sample boundaries — so you always see and analyse your actual samples.
+Everything works on the **full recording at native resolution** (up to
+`ZAPDOS_EXPLORER_MAX_POINTS`, default 4000 samples; longer traces are downsampled
+for display) plus each instruction's real sample boundaries — so NICV, the
+explorer and the wavelet lab all operate on your actual samples. The detected
+layout and resolution are shown on each dataset's **Overview** tab.
 
 ---
 
 ## API
 
 `POST /api/uploads` (multipart zip) · `GET /api/uploads` · `GET /api/uploads/{id}` ·
-`GET /api/uploads/{id}/results` · `DELETE /api/uploads/{id}`
-`GET|POST /api/uploads/{id}/comments` · `DELETE /api/comments/{id}`
-`GET /api/uploads/{id}/explorer/meta` · `POST /api/uploads/{id}/waveforms` ·
-`POST /api/uploads/{id}/wavelet` · `GET /api/wavelets/options`
+`GET /api/uploads/{id}/results` (includes the ranked NICV class definitions) ·
+`DELETE /api/uploads/{id}` · `GET|POST /api/uploads/{id}/comments` ·
+`DELETE /api/comments/{id}` · `GET /api/uploads/{id}/explorer/meta` ·
+`POST /api/uploads/{id}/waveforms` (clauses + aggregator) ·
+`POST /api/uploads/{id}/traces` (filtered trace list) ·
+`POST /api/uploads/{id}/wavelet` (file_index or clauses) · `GET /api/wavelets/options`
 
 ---
 
@@ -134,10 +139,11 @@ Two resolutions are used, both shown on the **Overview** tab:
 ```
 backend/app/
   main.py       FastAPI routes + static frontend mount
-  analysis.py   instruction decode, trace alignment, streaming NICV/SNR/MI, template attack
-  wavelets.py   CWT scalogram, DWT levels, wavelet-domain NICV
-  explorer.py   filter/aggregate queries over the reduced per-instruction store
-  jobs.py       background pipeline: extract → stream → results + store
+  analysis.py   instruction/operand parsing, trace alignment, NICV/SNR/MI + template attack
+  leakage.py    multi-class-def full-trace NICV engine + recording aggregators
+  wavelets.py   CWT scalogram + multilevel DWT
+  explorer.py   aggregator/clause queries + trace listing over the per-file store
+  jobs.py       background pipeline: extract → stream → class defs + aggregator store
   storage.py    SQLite (uploads, comments) + on-disk store/results
   config.py     env-driven tunables
 frontend/       vanilla SPA (Plotly, vendored) — dashboard, explorer, wavelet lab, comments

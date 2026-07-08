@@ -18,7 +18,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from . import analysis, config, storage
+from . import analysis, config, leakage, storage
 
 _executor: Optional[ThreadPoolExecutor] = None
 
@@ -54,79 +54,76 @@ def _resample_1d(vec: np.ndarray, length: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Full-resolution trace store for the interactive explorer
+# Full-resolution aggregator store for the interactive explorer / wavelet lab
 # ---------------------------------------------------------------------------
-class FullTraceStore:
-    """Keeps full-resolution traces (whole recording, all instructions) plus the
-    per-file instruction operators and sample boundaries.
+class AggregatorStore:
+    """Per file, keeps a stack of full-resolution *aggregated* traces (one per
+    aggregator: mean/median/first/last/min/max/std) plus the file's parsed
+    instructions and instruction sample boundaries.
 
-    * One mean trace per file (mean over all recordings), at display resolution.
-    * A bounded reservoir of individual full recordings for the "raw" view.
+    The aggregator is chosen at query time; storing the small fixed set makes
+    switching instant and exact (computed over all recordings, once).
     """
 
-    def __init__(self):
-        self.L: Optional[int] = None            # display resolution (set by 1st file)
+    def __init__(self, aggregators: List[str]):
+        self.aggs = aggregators
+        self.L: Optional[int] = None
         self.rng = np.random.default_rng(1234)
-        # per-file
-        self.means: List[np.ndarray] = []
-        self.file_ops: List[np.ndarray] = []
+        self.agg_stacks: List[np.ndarray] = []    # each (n_agg, L)
+        self.file_ops: List[object] = []
+        self.file_operands: List[object] = []
         self.bounds: List[np.ndarray] = []
         self.n_instr: List[int] = []
         self.native_len: List[int] = []
         self.file_names: List[str] = []
-        # individual-recording reservoir
-        self.recs: List[np.ndarray] = []
-        self.rec_file: List[int] = []
-        self.rec_seen = 0
+        self.seen = 0
 
     def _target_len(self, native: int) -> int:
         if self.L is None:
             self.L = int(min(native, config.EXPLORER_MAX_POINTS))
         return self.L
 
-    def add_file(self, segments: List[np.ndarray], operators: List[str],
-                 file_index: int, file_name: str):
-        """``segments``: list over instructions of (R, seg_len) arrays."""
+    def add_file(self, segments: List[np.ndarray], parsed, file_name: str):
         seg_lens = [s.shape[1] for s in segments]
         native = int(sum(seg_lens))
         L = self._target_len(native)
 
-        # Per-file mean = concatenation of per-instruction means (cheap, exact).
-        seg_means = [s.mean(axis=0) for s in segments]
-        full_mean = np.concatenate(seg_means)
-        # Instruction boundaries in native coordinates, then mapped to L.
+        stack = np.empty((len(self.aggs), L), dtype=np.float32)
+        for ai, name in enumerate(self.aggs):
+            full = np.concatenate([leakage.aggregate_segment(s, name) for s in segments])
+            stack[ai] = _resample_1d(full, L).astype(np.float32)
+
         native_bounds = np.concatenate([[0], np.cumsum(seg_lens)]).astype(np.float64)
         bounds_L = np.round(native_bounds / max(native, 1) * L).astype(np.int32)
         bounds_L[-1] = L
-        if len(self.means) < config.EXPLORER_FILES_CAP:
-            self.means.append(_resample_1d(full_mean, L).astype(np.float32))
-            self.file_ops.append(np.array(operators, dtype=object))
-            self.bounds.append(bounds_L)
-            self.n_instr.append(len(operators))
-            self.native_len.append(native)
-            self.file_names.append(file_name)
 
-        # Reservoir over individual recordings (reconstruct a few full rows).
-        n_rec = segments[0].shape[0]
-        cand = min(n_rec, config.EXPLORER_RECS_PER_FILE)
-        rows = self.rng.choice(n_rec, cand, replace=False) if n_rec > cand else range(n_rec)
-        for r in rows:
-            self.rec_seen += 1
-            full_r = np.concatenate([s[r] for s in segments])
-            full_r = _resample_1d(full_r, L).astype(np.float32)
-            if len(self.recs) < config.EXPLORER_RECS_CAP:
-                self.recs.append(full_r)
-                self.rec_file.append(file_index)
-            else:
-                j = int(self.rng.integers(0, self.rec_seen))
-                if j < config.EXPLORER_RECS_CAP:
-                    self.recs[j] = full_r
-                    self.rec_file[j] = file_index
+        # Reservoir sampling over files so the store stays bounded.
+        self.seen += 1
+        slot = None
+        if len(self.agg_stacks) < config.EXPLORER_FILES_CAP:
+            slot = len(self.agg_stacks)
+            self.agg_stacks.append(stack)
+            self.file_ops.append(None); self.file_operands.append(None)
+            self.bounds.append(None); self.n_instr.append(0)
+            self.native_len.append(0); self.file_names.append(None)
+        else:
+            j = int(self.rng.integers(0, self.seen))
+            if j < config.EXPLORER_FILES_CAP:
+                slot = j
+                self.agg_stacks[slot] = stack
+        if slot is not None:
+            self.file_ops[slot] = np.array([op for op, _ in parsed], dtype=object)
+            self.file_operands[slot] = [list(operands) for _, operands in parsed]
+            self.bounds[slot] = bounds_L
+            self.n_instr[slot] = len(parsed)
+            self.native_len[slot] = native
+            self.file_names[slot] = file_name
 
     def finalize(self):
         L = self.L or 0
-        means = np.asarray(self.means, dtype=np.float32) if self.means else np.zeros((0, L), np.float32)
-        recs = np.asarray(self.recs, dtype=np.float32) if self.recs else np.zeros((0, L), np.float32)
+        na = len(self.aggs)
+        stacks = (np.asarray(self.agg_stacks, dtype=np.float32)
+                  if self.agg_stacks else np.zeros((0, na, L), np.float32))
 
         def _obj_array(items):
             arr = np.empty(len(items), dtype=object)
@@ -136,14 +133,27 @@ class FullTraceStore:
 
         manifest = {
             "L": np.int32(L),
+            "aggregators": np.array(self.aggs, dtype=object),
             "file_names": np.array(self.file_names, dtype=object),
             "file_ops": _obj_array(self.file_ops),
+            "file_operands": _obj_array(self.file_operands),
             "bounds": _obj_array(self.bounds),
             "n_instr": np.array(self.n_instr, dtype=np.int32),
             "native_len": np.array(self.native_len, dtype=np.int32),
-            "rec_file": np.array(self.rec_file, dtype=np.int32),
         }
-        return means, recs, manifest
+        return stacks, manifest
+
+
+def file_moments(segments: List[np.ndarray], L: int):
+    """Per-file (mean, meansq) full traces at resolution ``L`` and recording count."""
+    seg_lens = [s.shape[1] for s in segments]
+    native = int(sum(seg_lens))
+    n = int(segments[0].shape[0])
+    s_sum = np.concatenate([s.sum(axis=0) for s in segments])
+    s_sq = np.concatenate([(s * s).sum(axis=0) for s in segments])
+    mean_native = s_sum / n
+    meansq_native = s_sq / n
+    return _resample_1d(mean_native, L), _resample_1d(meansq_native, L), n
 
 
 # ---------------------------------------------------------------------------
@@ -165,13 +175,15 @@ def process_upload(upload_id: str) -> None:
     if not npz_files:
         raise ValueError("no .npz files found in the uploaded zip")
 
-    n_points = config.N_POINTS
-    acc = analysis.LeakageAccumulator(n_points)
-    store = FullTraceStore()
+    store = AggregatorStore(leakage.AGGREGATORS)
+    multi: Optional[leakage.MultiClassNICV] = None
+    op_counter = {}
     file_names: List[str] = []
     first_layout = None
     skipped = 0
     processed = 0
+    total_recordings = 0
+    max_instr = 0
     total = len(npz_files)
 
     storage.update_upload(upload_id, stage="analyzing", progress=0.05)
@@ -192,27 +204,29 @@ def process_upload(upload_id: str) -> None:
         if not lines:
             skipped += 1
             continue
-        n_instr = len(lines)
         try:
-            aligned = analysis.align_traces_to_instructions(traces, n_instr)
+            aligned = analysis.align_traces_to_instructions(traces, len(lines))
         except Exception:
             skipped += 1
             continue
 
         if first_layout is None:
             first_layout = aligned.layout
+        parsed = [analysis.parse_instruction(ln) for ln in lines]
+        for op, _ in parsed:
+            op_counter[op] = op_counter.get(op, 0) + 1
+        max_instr = max(max_instr, len(parsed))
 
-        file_index = len(file_names)
         file_names.append(path.name)
-        operators = [analysis.operator_of(ln) for ln in lines]
-
-        # NICV accumulation on resampled per-instruction windows.
-        for i, seg in enumerate(aligned.segments):
-            seg_rs = analysis.resample_segment(seg, n_points)   # (R, n_points)
-            acc.add(operators[i], seg_rs)
-
-        # Full-resolution explorer store (whole traces + instruction boundaries).
-        store.add_file(aligned.segments, operators, file_index, path.name)
+        # Explorer store: full-resolution aggregated traces + boundaries.
+        store.add_file(aligned.segments, parsed, path.name)
+        L = store.L
+        if multi is None:
+            multi = leakage.MultiClassNICV(L)
+        # Full-trace NICV: one moment set per file, distributed to every class def.
+        mean_L, meansq_L, n_rec = file_moments(aligned.segments, L)
+        multi.add_file(mean_L, meansq_L, n_rec, parsed)
+        total_recordings += n_rec
 
         processed += 1
         if fi % 10 == 0 or fi == total - 1:
@@ -220,38 +234,52 @@ def process_upload(upload_id: str) -> None:
             storage.update_upload(upload_id, progress=round(frac, 4),
                                   stage=f"analyzing {fi + 1}/{total}")
 
-    if acc.total == 0:
+    if processed == 0 or multi is None:
         raise ValueError("no usable (traces, instructions) pairs found")
 
     storage.update_upload(upload_id, stage="computing metrics", progress=0.88)
-    results = acc.compute()
-    results["layout"] = first_layout
-    results["num_npz"] = processed
-    results["num_skipped"] = skipped
-    results["file_names"] = file_names
-    results["params"] = {
-        "n_points": n_points,
-        "explorer_resolution": int(store.L or 0),
-        "explorer_files_cap": config.EXPLORER_FILES_CAP,
-        "explorer_recs_cap": config.EXPLORER_RECS_CAP,
+    L = store.L
+    class_defs = multi.compute()
+    operators = sorted(op_counter, key=lambda o: -op_counter[o])
+    peak_nicv = max((d["peak_nicv"] for d in class_defs), default=0.0)
+    results = {
+        "n_points": L,
+        "layout": first_layout,
+        "operators": operators,
+        "operator_counts": {o: int(op_counter[o]) for o in operators},
+        "num_npz": processed,
+        "num_skipped": skipped,
+        "num_recordings": total_recordings,
+        "max_instr": max_instr,
+        "file_names": file_names,
+        "class_defs": class_defs,
+        "default_class_def": class_defs[0]["id"] if class_defs else None,
+        "peak_nicv": peak_nicv,
+        "aggregators": leakage.AGGREGATORS,
+        "params": {
+            "explorer_resolution": int(L or 0),
+            "explorer_files_cap": config.EXPLORER_FILES_CAP,
+            "aggregators": leakage.AGGREGATORS,
+        },
     }
 
     storage.update_upload(upload_id, stage="saving", progress=0.94)
-    store_mean, store_recs, manifest = store.finalize()
-    storage.save_store(upload_id, store_mean, store_recs, manifest)
+    stacks, manifest = store.finalize()
+    storage.save_store(upload_id, stacks, None, manifest)
     storage.save_results(upload_id, results)
 
     if not config.KEEP_EXTRACTED:
         shutil.rmtree(extracted, ignore_errors=True)
         zip_path.unlink(missing_ok=True)
 
+    top = class_defs[0] if class_defs else {}
     summary = {
-        "operators": results["operators"],
-        "operator_counts": results["operator_counts"],
-        "peak_nicv": results["peak_nicv"],
-        "peak_sample": results["peak_sample"],
-        "n_points": n_points,
-        "template_accuracy": results["template_attack"].get("accuracy"),
+        "operators": operators,
+        "peak_nicv": peak_nicv,
+        "top_class_def": top.get("label"),
+        "n_class_defs": len(class_defs),
+        "n_points": L,
+        "template_accuracy": top.get("template_attack", {}).get("accuracy"),
         "layout": first_layout,
     }
     import json
@@ -261,9 +289,9 @@ def process_upload(upload_id: str) -> None:
         stage="done",
         progress=1.0,
         num_npz=processed,
-        num_instructions=int(acc.total),
-        num_operators=len(results["operators"]),
-        peak_nicv=results["peak_nicv"],
+        num_instructions=int(total_recordings),
+        num_operators=len(operators),
+        peak_nicv=peak_nicv,
         summary_json=json.dumps(summary),
         error=None,
     )

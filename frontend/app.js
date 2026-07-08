@@ -66,7 +66,10 @@ const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString());
 // --------------------------------------------------------------------------
 // state
 // --------------------------------------------------------------------------
-const state = { uploads: [], current: null, results: null, meta: null, waveletOpts: null };
+const state = {
+  uploads: [], current: null, results: null, meta: null, waveletOpts: null,
+  selectedDef: null, wvSelected: null, wvCompare: [], wvTraces: [],
+};
 
 // --------------------------------------------------------------------------
 // upload list + polling
@@ -213,13 +216,20 @@ function switchTab(name) {
 // --------------------------------------------------------------------------
 // OVERVIEW
 // --------------------------------------------------------------------------
+function topDef() {
+  const r = state.results;
+  if (!r.class_defs || !r.class_defs.length) return null;
+  return r.class_defs.find((d) => d.id === r.default_class_def) || r.class_defs[0];
+}
+
 function renderOverview() {
   const r = state.results;
   const cards = $("#statCards");
-  const atk = r.template_attack || {};
+  const top = topDef();
+  const atk = (top && top.template_attack) || {};
   const tiles = [
-    ["Peak NICV", r.peak_nicv.toFixed(3), `sample ${r.peak_sample} / ${r.n_points}`],
-    ["Operators", r.operators.length, `${fmt(r.total_instructions)} instructions`],
+    ["Peak NICV", (r.peak_nicv || 0).toFixed(3), top ? `${top.label} · sample ${top.peak_sample}` : ""],
+    ["Operators", r.operators.length, `${fmt(r.num_recordings)} recordings`],
     ["npz files", fmt(r.num_npz), r.num_skipped ? `${r.num_skipped} skipped` : "all used"],
     ["Attack accuracy", atk.available ? (atk.accuracy * 100).toFixed(1) + "%" : "–",
       atk.available ? `baseline ${(atk.baseline * 100).toFixed(1)}%` : ""],
@@ -227,7 +237,7 @@ function renderOverview() {
   cards.innerHTML = "";
   for (const [lbl, val, sub] of tiles) {
     cards.appendChild(el("div", "stat",
-      `<div class="val">${val}</div><div class="lbl">${lbl}</div><div class="sub">${sub}</div>`));
+      `<div class="val">${val}</div><div class="lbl">${lbl}</div><div class="sub">${esc(sub)}</div>`));
   }
 
   // operator distribution bar
@@ -243,39 +253,69 @@ function renderOverview() {
   const p = r.params || {};
   $("#interpretation").innerHTML = `
     <div class="kv"><span class="k">Trace → instruction layout</span><span><code>${esc(r.layout || "?")}</code></span></div>
-    <div class="kv"><span class="k">NICV window per instruction</span><span>${r.n_points} samples (resampled, for NICV pooling)</span></div>
-    <div class="kv"><span class="k">Explorer trace resolution</span><span>${fmt(p.explorer_resolution)} samples (full recording, native)</span></div>
+    <div class="kv"><span class="k">Full-trace resolution</span><span>${fmt(r.n_points)} samples (NICV is over the whole trace)</span></div>
+    <div class="kv"><span class="k">Candidate NICV classes</span><span>${fmt((r.class_defs || []).length)} (operator/operand @ each instruction with ≥2 values)</span></div>
+    <div class="kv"><span class="k">Aggregators available</span><span>${(r.aggregators || []).join(", ")}</span></div>
     <div class="kv"><span class="k">Files used / skipped</span><span>${fmt(r.num_npz)} / ${fmt(r.num_skipped)}</span></div>
-    <div class="kv"><span class="k">Operator classes</span><span>${r.operators.map(esc).join(", ")}</span></div>`;
+    <div class="kv"><span class="k">Operators seen</span><span>${r.operators.map(esc).join(", ")}</span></div>`;
 }
 
 // --------------------------------------------------------------------------
 // LEAKAGE
 // --------------------------------------------------------------------------
 let leakMetric = "nicv";
+function currentDef() {
+  const r = state.results;
+  return (r.class_defs || []).find((d) => d.id === state.selectedDef) || topDef();
+}
+
 function renderLeakage() {
   const r = state.results;
+  const sel = $("#classDefSelect");
+  sel.innerHTML = "";
+  if (!r.class_defs || !r.class_defs.length) {
+    $("#classDefInfo").textContent = "No class has ≥2 distinct values — nothing to compare.";
+    ["nicvChart", "perOpChart", "confusionChart", "templatesChart"].forEach((id) => Plotly.purge(id));
+    return;
+  }
+  r.class_defs.forEach((d) => {
+    const o = el("option"); o.value = d.id;
+    o.textContent = `${d.label}  —  peak NICV ${d.peak_nicv.toFixed(3)} · ${d.n_classes} classes`;
+    sel.appendChild(o);
+  });
+  state.selectedDef = r.default_class_def || r.class_defs[0].id;
+  sel.value = state.selectedDef;
+  sel.onchange = () => { state.selectedDef = sel.value; renderDef(); };
+
   $$("#leakToggle .chip").forEach((c) => {
     c.onclick = () => {
       $$("#leakToggle .chip").forEach((x) => x.classList.toggle("active", x === c));
       leakMetric = c.dataset.metric; drawLeakCurve();
     };
   });
+  renderDef();
+}
+
+function renderDef() {
+  const d = currentDef();
+  if (!d) return;
+  $("#classDefInfo").textContent =
+    `classes: ${d.classes.join(", ")} · ${fmt(d.total)} recordings`;
   drawLeakCurve();
 
-  // per-operator peak NICV bar (sorted)
-  const peaks = r.per_operator_nicv_peak;
-  const ops = Object.keys(peaks).sort((a, b) => peaks[b] - peaks[a]);
+  // per-class peak NICV bar
+  const peaks = d.per_class_nicv_peak;
+  const cls = Object.keys(peaks).sort((a, b) => peaks[b] - peaks[a]);
   Plotly.react("perOpChart", [{
     type: "bar", orientation: "h",
-    y: ops.slice().reverse(), x: ops.slice().reverse().map((o) => peaks[o]),
+    y: cls.slice().reverse(), x: cls.slice().reverse().map((o) => peaks[o]),
     marker: { color: ACCENT },
     hovertemplate: "%{y}: peak NICV %{x:.3f}<extra></extra>",
-  }], baseLayout({ margin: { l: 70, r: 18, t: 8, b: 40 },
+  }], baseLayout({ margin: { l: 80, r: 18, t: 8, b: 40 },
     xaxis: { ...AXIS, range: [0, Math.max(...Object.values(peaks)) * 1.1] } }), CONFIG);
 
   // template attack
-  const atk = r.template_attack;
+  const atk = d.template_attack || {};
   const as = $("#attackStat");
   if (atk.available) {
     as.innerHTML = `<div><div class="big">${(atk.accuracy*100).toFixed(1)}%</div>
@@ -284,37 +324,40 @@ function renderLeakage() {
       type: "heatmap", z: atk.confusion, x: atk.labels, y: atk.labels,
       colorscale: HEATSCALE, zmin: 0, zmax: 1, colorbar: { tickfont: PLOT_FONT, thickness: 10 },
       hovertemplate: "true %{y} → pred %{x}: %{z:.2f}<extra></extra>",
-    }], baseLayout({ margin: { l: 54, r: 10, t: 8, b: 44 },
+    }], baseLayout({ margin: { l: 60, r: 10, t: 8, b: 44 },
       xaxis: { ...AXIS, title: "predicted" }, yaxis: { ...AXIS, title: "true", autorange: "reversed" } }), CONFIG);
   } else {
     as.innerHTML = `<span class="empty-note">${esc(atk.reason || "unavailable")}</span>`;
     Plotly.purge("confusionChart");
   }
 
-  // templates: mean trace per operator
-  const traces = r.operators.map((op, i) => ({
-    type: "scatter", mode: "lines", name: op, x: r.sample_axis, y: r.mean_traces[op],
-    line: { color: colorFor(i), width: 1.6 },
+  // class templates
+  const axis = [...Array(d.n_points).keys()];
+  const traces = d.classes.map((c, i) => ({
+    type: "scatter", mode: "lines", name: c, x: axis, y: d.mean_traces[c],
+    line: { color: colorFor(i), width: 1.4 },
   }));
   Plotly.react("templatesChart", traces,
-    baseLayout({ xaxis: { ...AXIS, title: "sample" }, yaxis: { ...AXIS, title: "amplitude" } }), CONFIG);
+    baseLayout({ xaxis: { ...AXIS, title: "sample (full trace)" }, yaxis: { ...AXIS, title: "amplitude" } }), CONFIG);
 }
 
 function drawLeakCurve() {
-  const r = state.results;
-  const y = r[leakMetric];
+  const d = currentDef();
+  if (!d) return;
+  const axis = [...Array(d.n_points).keys()];
+  const y = d[leakMetric];
   const label = { nicv: "NICV", snr: "SNR", mi_bits: "MI (bits)" }[leakMetric];
   const trace = {
-    type: "scatter", mode: "lines", x: r.sample_axis, y,
-    line: { color: ACCENT, width: 2 }, fill: "tozeroy",
+    type: "scatter", mode: "lines", x: axis, y,
+    line: { color: ACCENT, width: 1.6 }, fill: "tozeroy",
     fillcolor: "rgba(245,217,10,.10)", name: label,
     hovertemplate: `sample %{x}: %{y:.4f}<extra></extra>`,
   };
-  const shapes = [{ type: "line", x0: r.peak_sample, x1: r.peak_sample, yref: "paper",
+  const shapes = [{ type: "line", x0: d.peak_sample, x1: d.peak_sample, yref: "paper",
     y0: 0, y1: 1, line: { color: "#e66767", width: 1, dash: "dot" } }];
   Plotly.react("nicvChart", [trace], baseLayout({
     shapes, showlegend: false,
-    xaxis: { ...AXIS, title: "sample (within instruction window)" },
+    xaxis: { ...AXIS, title: "sample (full trace)" },
     yaxis: { ...AXIS, title: label },
   }), CONFIG);
 }
@@ -322,49 +365,65 @@ function drawLeakCurve() {
 // --------------------------------------------------------------------------
 // EXPLORER
 // --------------------------------------------------------------------------
-function opMultiSelect(id, ops) {
-  const sel = el("select");
-  sel.id = id; sel.multiple = true;
-  ops.forEach((o) => { const opt = el("option"); opt.value = o; opt.textContent = o; sel.appendChild(opt); });
-  return sel;
+// ---- shared filter-clause builder (operator and/or operands @ instruction) ----
+function operatorOptions() {
+  return `<option value="">any operator</option>` +
+    state.meta.operators.map((o) => `<option value="${esc(o)}">${esc(o)}</option>`).join("");
 }
-function selected(id) { return [...$("#" + id).selectedOptions].map((o) => o.value); }
+function addClauseRow(listId, clause) {
+  const list = $("#" + listId);
+  const max = state.meta.instr_index_max;
+  const row = el("div", "clause");
+  row.innerHTML = `
+    <span class="cl-lab">instr</span>
+    <input type="number" class="cl-idx" min="0" max="${max}" placeholder="idx"
+           value="${clause && clause.instr_index != null ? clause.instr_index : ""}" />
+    <select class="cl-op">${operatorOptions()}</select>
+    <input type="text" class="cl-o1" placeholder="operand 1 (any)"
+           value="${clause && clause.o1 ? esc(clause.o1) : ""}" />
+    <input type="text" class="cl-o2" placeholder="operand 2 (any)"
+           value="${clause && clause.o2 ? esc(clause.o2) : ""}" />
+    <button class="cl-rm" title="remove filter">✕</button>`;
+  if (clause && clause.operator) row.querySelector(".cl-op").value = clause.operator;
+  row.querySelector(".cl-rm").onclick = () => row.remove();
+  list.appendChild(row);
+}
+function readClauses(listId) {
+  const out = [];
+  $$("#" + listId + " .clause").forEach((row) => {
+    const idxStr = row.querySelector(".cl-idx").value.trim();
+    if (idxStr === "") return;                    // an instruction index is required
+    const operands = [];
+    const o1 = row.querySelector(".cl-o1").value.trim();
+    const o2 = row.querySelector(".cl-o2").value.trim();
+    if (o1) operands.push({ slot: 0, value: o1 });
+    if (o2) operands.push({ slot: 1, value: o2 });
+    out.push({ instr_index: Number(idxStr),
+               operator: row.querySelector(".cl-op").value || undefined, operands });
+  });
+  return out;
+}
 
 function buildExplorerControls() {
   const m = state.meta;
   const row = $("#explorerControls");
   row.innerHTML = "";
-
-  row.appendChild(fieldSelect("exView", "View",
-    [["full", `Full trace (${fmt(m.n_points)} samples)`],
-     ["instruction", "Single instruction window"]]));
-
-  const fOps = el("div", "field"); fOps.appendChild(el("label", null, "Operators"));
-  fOps.appendChild(opMultiSelect("exOps", m.operators)); row.appendChild(fOps);
-
-  const fInstr = el("div", "field");
-  fInstr.innerHTML = `<label>Instruction index (0–${m.instr_index_max}, comma list)</label>
-    <input id="exInstr" type="text" placeholder="e.g. 10" />`;
-  row.appendChild(fInstr);
-
+  row.appendChild(fieldSelect("exAgg", "Aggregator (over recordings)", m.aggregators.map((a) => [a, a])));
   row.appendChild(fieldSelect("exMode", "Mode",
-    [["overlay", "Overlay individual"], ["aggregate", "Aggregate (mean ± band)"]]));
+    [["overlay", "Overlay each file"], ["aggregate", "Aggregate (mean ± band)"]]));
   row.appendChild(fieldSelect("exGroup", "Colour / group by",
-    [["file", "file"], ["operator", "operator"], ["instr_index", "instruction index"], ["none", "none"]]));
-  row.appendChild(fieldSelect("exSource", "Source",
-    [["mean", "per-file mean"], ["recordings", "raw recordings"]]));
-
+    [["file", "file"], ["operator", "operator @ instr"], ["none", "none"]]));
+  const fGi = el("div", "field");
+  fGi.innerHTML = `<label>Group: operator @ instr</label>
+    <input id="exGroupIdx" type="number" min="0" max="${m.instr_index_max}" placeholder="idx" />`;
+  row.appendChild(fGi);
   const fMax = el("div", "field");
-  fMax.innerHTML = `<label>Max lines (overlay)</label><input id="exMax" type="number" value="300" min="1" max="1000" />`;
+  fMax.innerHTML = `<label>Max lines</label><input id="exMax" type="number" value="300" min="1" max="1000" />`;
   row.appendChild(fMax);
 
-  // In full view the natural grouping is by file; in instruction view, by operator.
-  $("#exView").onchange = () => {
-    $("#exGroup").value = $("#exView").value === "instruction" ? "operator" : "file";
-    $("#exSource").querySelector("option[value=mean]").textContent =
-      $("#exView").value === "instruction" ? "per-instruction mean" : "per-file mean";
-  };
-
+  $("#exClauses").innerHTML = "";
+  addClauseRow("exClauses");
+  $("#exAddClause").onclick = () => addClauseRow("exClauses");
   $("#runExplorer").onclick = runExplorer;
   runExplorer();
 }
@@ -378,19 +437,14 @@ function fieldSelect(id, label, options) {
   return f;
 }
 
-function parseIntList(str) {
-  return (str || "").split(",").map((s) => s.trim()).filter((s) => s !== "")
-    .map(Number).filter((n) => Number.isInteger(n));
-}
-
 async function runExplorer() {
-  const filters = {
-    operators: selected("exOps"),
-    instr_indices: parseIntList($("#exInstr").value),
-  };
+  const gi = $("#exGroupIdx").value;
   const body = {
-    filters, view: $("#exView").value, mode: $("#exMode").value,
-    group_by: $("#exGroup").value, source: $("#exSource").value,
+    clauses: readClauses("exClauses"),
+    aggregator: $("#exAgg").value,
+    mode: $("#exMode").value,
+    group_by: $("#exGroup").value,
+    group_index: gi === "" ? null : Number(gi),
     max_traces: Number($("#exMax").value) || 300,
   };
   $("#explorerInfo").textContent = "loading…";
@@ -410,47 +464,44 @@ function drawExplorer(res, groupBy) {
   if (!res.available) { toast(res.reason || "no data", "err"); return; }
   const info = $("#explorerInfo");
   const time = res.time || [...Array(res.n_points).keys()];
-  const unit = res.view === "instruction" ? "instruction windows" : "traces";
   let traces = [];
 
   if (res.mode === "aggregate") {
     const cmap = groupColorMap(res.series.map((s) => s.group));
     res.series.forEach((s) => {
       const c = cmap[s.group];
-      const x = s.x || time;
-      traces.push({ x: x.concat(x.slice().reverse()),
+      traces.push({ x: time.concat(time.slice().reverse()),
         y: s.upper.concat(s.lower.slice().reverse()),
         fill: "toself", fillcolor: hexA(c, .13), line: { width: 0 },
         hoverinfo: "skip", showlegend: false, name: s.group });
-      traces.push({ x, y: s.mean, mode: "lines", name: `${s.group} (n=${s.n})`,
+      traces.push({ x: time, y: s.mean, mode: "lines", name: `${s.group} (n=${s.n})`,
         line: { color: c, width: 2 } });
     });
-    info.textContent = `${res.series.length} groups · ${fmt(res.total_matched)} ${unit} matched`;
+    info.textContent = `${res.aggregator} · ${res.series.length} groups · ${fmt(res.total_matched)} files matched`;
   } else {
     const cmap = groupColorMap(res.series.map((s) => s.group));
     const seenGroup = {};
     res.series.forEach((s) => {
       const c = cmap[s.group];
       const showLeg = !seenGroup[s.group]; seenGroup[s.group] = true;
-      traces.push({ x: s.x || time, y: s.values, mode: "lines", name: s.group,
+      traces.push({ x: time, y: s.values, mode: "lines", name: s.group,
         legendgroup: s.group, showlegend: showLeg,
-        line: { color: hexA(c, .55), width: 1 },
+        line: { color: hexA(c, groupBy === "none" ? .5 : .6), width: 1 },
         hovertemplate: `${esc(s.label)}<extra>${esc(s.group)}</extra>` });
     });
-    info.textContent = `showing ${res.shown} of ${fmt(res.total_matched)} ${unit} matched`;
+    info.textContent = `${res.aggregator} · showing ${res.shown} of ${fmt(res.total_matched)} files matched`;
   }
 
-  // Shade the target instruction window when a single index is filtered (full view).
+  // Shade the target instruction window when a single index is filtered.
   const shapes = [];
   if (res.highlight) {
     shapes.push({ type: "rect", xref: "x", yref: "paper", y0: 0, y1: 1,
       x0: res.highlight.start, x1: res.highlight.end,
       fillcolor: "rgba(245,217,10,.10)", line: { width: 0 }, layer: "below" });
   }
-  const showLegend = groupBy !== "none";
   Plotly.react("explorerChart", traces, baseLayout({
-    showlegend: showLegend, shapes,
-    xaxis: { ...AXIS, title: res.view === "instruction" ? "sample (absolute position in trace)" : "sample" },
+    showlegend: groupBy !== "none", shapes,
+    xaxis: { ...AXIS, title: "sample (full trace)" },
     yaxis: { ...AXIS, title: "amplitude" },
   }), CONFIG);
 }
@@ -469,118 +520,205 @@ async function buildWaveletControls() {
     catch (e) { state.waveletOpts = { cwt: ["morl"], dwt: ["db4"] }; }
   }
   const m = state.meta;
+  state.wvSelected = null;
+  state.wvCompare = [];
   const row = $("#waveletControls");
   row.innerHTML = "";
-
+  row.appendChild(fieldSelect("wvAgg", "Aggregator", m.aggregators.map((a) => [a, a])));
   row.appendChild(fieldSelect("wvKind", "Transform",
-    [["scalogram", "CWT scalogram"], ["dwt", "DWT levels"], ["nicv", "Wavelet-domain NICV"]]));
+    [["scalogram", "CWT scalogram"], ["dwt", "DWT levels"]]));
+  row.appendChild(fieldSelect("wvWavelet", "Wavelet", state.waveletOpts.cwt.map((w) => [w, w])));
+  row.appendChild(numField("wvNumScales", "Scales", 64, 8, 256));
+  row.appendChild(numField("wvMinScale", "Min scale", "", 0, 100000, "auto"));
+  row.appendChild(numField("wvMaxScale", "Max scale", "", 0, 100000, "auto"));
+  row.appendChild(numField("wvLevel", "DWT level", "", 1, 16, "auto"));
+  row.appendChild(checkField("wvNorm", "Mean-center"));
+  row.appendChild(checkField("wvLog", "Log power"));
 
-  row.appendChild(fieldSelect("wvView", "Signal",
-    [["full", "Full trace"], ["instruction", "Instruction window"]]));
-
-  const fWave = fieldSelect("wvWavelet", "Wavelet", state.waveletOpts.cwt.map((w) => [w, w]));
-  row.appendChild(fWave);
-
-  const fOps = el("div", "field"); fOps.appendChild(el("label", null, "Operators (filter)"));
-  fOps.appendChild(opMultiSelect("wvOps", m.operators)); row.appendChild(fOps);
-
-  const fInstr = el("div", "field");
-  fInstr.innerHTML = `<label>Instruction index (optional)</label>
-    <input id="wvInstr" type="text" placeholder="e.g. 10" />`;
-  row.appendChild(fInstr);
-
-  const fScales = el("div", "field");
-  fScales.innerHTML = `<label>Scales / detail level</label><input id="wvScales" type="number" value="48" min="8" max="128" />`;
-  row.appendChild(fScales);
-
-  // wavelet list + sensible default for the shared "scales / level" field
+  const toggleFields = () => {
+    const dwt = $("#wvKind").value === "dwt";
+    ["wvNumScales", "wvMinScale", "wvMaxScale", "wvNorm", "wvLog"].forEach((id) =>
+      ($("#" + id).closest(".field").style.display = dwt ? "none" : ""));
+    $("#wvLevel").closest(".field").style.display = dwt ? "" : "none";
+  };
   $("#wvKind").onchange = () => {
-    const kind = $("#wvKind").value;
-    const list = kind === "dwt" ? state.waveletOpts.dwt : state.waveletOpts.cwt;
+    const dwt = $("#wvKind").value === "dwt";
+    const list = dwt ? state.waveletOpts.dwt : state.waveletOpts.cwt;
     const sel = $("#wvWavelet"); sel.innerHTML = "";
     list.forEach((w) => { const o = el("option"); o.value = w; o.textContent = w; sel.appendChild(o); });
-    const scales = $("#wvScales");
-    scales.value = kind === "dwt" ? 5 : 48;
-    scales.max = kind === "dwt" ? 12 : 128;
-    scales.min = kind === "dwt" ? 1 : 8;
+    toggleFields(); rerunWavelet();
   };
+  // Any parameter change re-renders the current selection + comparison.
+  ["wvAgg", "wvWavelet", "wvNumScales", "wvMinScale", "wvMaxScale", "wvLevel", "wvNorm", "wvLog"]
+    .forEach((id) => ($("#" + id).onchange = rerunWavelet));
+  toggleFields();
 
-  $("#runWavelet").onclick = runWavelet;
-  runWavelet();
+  $("#wvClauses").innerHTML = "";
+  addClauseRow("wvClauses");
+  $("#wvAddClause").onclick = () => addClauseRow("wvClauses");
+  $("#wvApply").onclick = refreshWaveletTraceList;
+  $("#wvClearCompare").onclick = () => { state.wvCompare = []; renderCompareGrid(); refreshTraceListMarks(); };
+  refreshWaveletTraceList();
 }
 
-async function runWavelet() {
+function numField(id, label, value, min, max, placeholder) {
+  const f = el("div", "field");
+  f.innerHTML = `<label>${label}</label><input id="${id}" type="number" value="${value}"
+     ${min != null ? `min="${min}"` : ""} ${max != null ? `max="${max}"` : ""}
+     placeholder="${placeholder || ""}" style="width:100px" />`;
+  return f;
+}
+function checkField(id, label) {
+  const f = el("div", "field");
+  f.innerHTML = `<label>${label}</label>
+     <label class="chk"><input id="${id}" type="checkbox" /> <span></span></label>`;
+  return f;
+}
+function numOrNull(id) { const v = $("#" + id).value; return v === "" ? null : Number(v); }
+
+function waveletParams() {
   const kind = $("#wvKind").value;
-  const instr = parseIntList($("#wvInstr").value);
-  const body = {
-    kind, wavelet: $("#wvWavelet").value,
-    num_scales: Number($("#wvScales").value) || 48,
-    level: kind === "dwt" ? (Number($("#wvScales").value) || null) : null,
-    view: $("#wvView").value,
-    filters: { operators: selected("wvOps"), instr_indices: instr },
-    signal: "group_mean",
+  return {
+    kind, wavelet: $("#wvWavelet").value, aggregator: $("#wvAgg").value,
+    num_scales: Number($("#wvNumScales").value) || 64,
+    min_scale: numOrNull("wvMinScale"), max_scale: numOrNull("wvMaxScale"),
+    normalize: $("#wvNorm").checked, logpower: $("#wvLog").checked,
+    level: kind === "dwt" ? numOrNull("wvLevel") : null,
   };
-  if (kind === "dwt") body.level = Number($("#wvScales").value) || null;
+}
+
+async function refreshWaveletTraceList() {
+  const clauses = readClauses("wvClauses");
+  $("#waveletInfo").textContent = "filtering…";
+  let res;
+  try { res = await jpost(`/api/uploads/${state.current}/traces`, { clauses }); }
+  catch (e) { toast("Filter error: " + e.message, "err"); return; }
+  $("#waveletInfo").textContent = "";
+  state.wvTraces = res.items || [];
+  $("#wvTraceCount").textContent = `${fmt(res.total)} match`;
+  const list = $("#wvTraceList"); list.innerHTML = "";
+  if (!state.wvTraces.length) { list.appendChild(el("div", "empty-note", "No traces match.")); return; }
+  state.wvTraces.forEach((it) => {
+    const item = el("div", "trace-item");
+    item.dataset.index = it.index;
+    item.innerHTML = `<span class="ti-name">${esc(it.name)}</span>
+       <span class="ti-sum">${esc(it.summary)}</span>
+       <button class="ti-cmp" title="add to comparison">⊕</button>`;
+    item.onclick = (e) => { if (e.target.classList.contains("ti-cmp")) return; selectWaveletTrace(it); };
+    item.querySelector(".ti-cmp").onclick = (e) => { e.stopPropagation(); toggleCompare(it); };
+    list.appendChild(item);
+  });
+  const keep = state.wvTraces.find((i) => i.index === state.wvSelected);
+  selectWaveletTrace(keep || state.wvTraces[0]);
+}
+
+function refreshTraceListMarks() {
+  $$("#wvTraceList .trace-item").forEach((item) => {
+    const idx = Number(item.dataset.index);
+    item.classList.toggle("active", idx === state.wvSelected);
+    item.classList.toggle("cmp", state.wvCompare.some((c) => c.index === idx));
+  });
+}
+
+async function selectWaveletTrace(it) {
+  if (!it) return;
+  state.wvSelected = it.index;
+  refreshTraceListMarks();
+  $("#wvScaloTitle").textContent = `${it.name} · ${it.summary}`;
+  const body = { ...waveletParams(), file_index: it.index };
   $("#waveletInfo").textContent = "transforming…";
   try {
     const res = await jpost(`/api/uploads/${state.current}/wavelet`, body);
-    drawWavelet(kind, res);
+    if (body.kind === "dwt") drawDwt("waveletChart", res);
+    else drawScalogram("waveletChart", res);
   } catch (e) { toast("Wavelet error: " + e.message, "err"); $("#waveletInfo").textContent = ""; }
 }
 
-function drawWavelet(kind, res) {
-  const info = $("#waveletInfo");
-  if (kind === "scalogram") {
-    Plotly.react("waveletChart", [{
-      type: "heatmap", z: res.power, x: res.time, y: res.scales,
-      colorscale: HEATSCALE, colorbar: { title: "|CWT|", tickfont: PLOT_FONT, thickness: 10 },
-      hovertemplate: "sample %{x}, scale %{y:.1f}: %{z:.3f}<extra></extra>",
-    }], baseLayout({ margin: { l: 60, r: 10, t: 8, b: 44 },
-      xaxis: { ...AXIS, title: "sample" },
-      yaxis: { ...AXIS, title: "scale (coarse ↑)", type: "log" } }), CONFIG);
-    info.textContent = `wavelet ${res.wavelet} · ${res.scales.length} scales`;
-  } else if (kind === "nicv") {
-    if (!res.available) { toast(res.reason || "unavailable", "err"); info.textContent = ""; return; }
-    Plotly.react("waveletChart", [{
-      type: "heatmap", z: res.nicv, x: res.time, y: res.scales,
-      colorscale: HEATSCALE, zmin: 0, colorbar: { title: "NICV", tickfont: PLOT_FONT, thickness: 10 },
-      hovertemplate: "sample %{x}, scale %{y:.1f}: NICV %{z:.3f}<extra></extra>",
-    }], baseLayout({ margin: { l: 60, r: 10, t: 8, b: 44 },
-      xaxis: { ...AXIS, title: "sample" },
-      yaxis: { ...AXIS, title: "scale (coarse ↑)", type: "log" } }), CONFIG);
-    info.textContent = `time-frequency operator leakage · peak NICV ${res.peak_nicv.toFixed(3)} · ${res.operators.length} operators`;
-  } else {
-    // DWT: signal + approximation + each detail band as its own stacked strip,
-    // each with an independent axis (coefficient counts differ per level).
-    const bands = [{ label: "signal", data: res.signal }, { label: "approx", data: res.approx }]
-      .concat(res.details.map((d, i) => ({ label: res.detail_labels[i], data: d })));
-    const n = bands.length;
-    const gap = 0.03;
-    const h = (1 - gap * (n - 1)) / n;
-    const traces = [];
-    const layout = baseLayout({ margin: { l: 62, r: 14, t: 6, b: 34 }, showlegend: false });
-    bands.forEach((b, i) => {
-      const yName = i === 0 ? "y" : "y" + (i + 1);
-      const xName = i === 0 ? "x" : "x" + (i + 1);
-      const top = 1 - i * (h + gap);
-      const bottom = Math.max(0, top - h);
-      traces.push({
-        x: b.data.map((_, k) => k), y: b.data, mode: "lines", name: b.label,
-        line: { color: i === 0 ? ACCENT : colorFor(i), width: 1.4 },
-        xaxis: xName, yaxis: yName,
-        hovertemplate: `${esc(b.label)} [%{x}]: %{y:.3f}<extra></extra>`,
-      });
-      layout["yaxis" + (i === 0 ? "" : i + 1)] = {
-        ...AXIS, domain: [bottom, top], title: b.label,
-        titlefont: { ...PLOT_FONT, size: 10 }, tickfont: { ...PLOT_FONT, size: 9 },
-      };
-      layout["xaxis" + (i === 0 ? "" : i + 1)] = {
-        ...AXIS, domain: [0, 1], anchor: yName, showticklabels: i === n - 1,
-      };
-    });
-    Plotly.react("waveletChart", traces, layout, CONFIG);
-    info.textContent = `${res.wavelet} · level ${res.level}/${res.max_level} · approx + ${res.details.length} detail bands`;
+function rerunWavelet() {
+  const cur = (state.wvTraces || []).find((i) => i.index === state.wvSelected);
+  if (cur) selectWaveletTrace(cur);
+  renderCompareGrid();
+}
+
+function toggleCompare(it) {
+  const i = state.wvCompare.findIndex((c) => c.index === it.index);
+  if (i >= 0) state.wvCompare.splice(i, 1);
+  else if (state.wvCompare.length < 8) state.wvCompare.push(it);
+  else { toast("Up to 8 traces in comparison", "err"); return; }
+  refreshTraceListMarks();
+  renderCompareGrid();
+}
+
+let cmpToken = 0;
+async function renderCompareGrid() {
+  const card = $("#wvCompareCard"), grid = $("#wvCompareGrid");
+  const token = ++cmpToken;                    // guard against overlapping renders
+  if (!state.wvCompare.length) { card.hidden = true; grid.innerHTML = ""; return; }
+  card.hidden = false;
+  grid.innerHTML = "";
+  const params = { ...waveletParams(), kind: "scalogram" };
+  // Build all cells up-front (synchronously) so concurrent calls can't duplicate them.
+  const cells = state.wvCompare.map((it) => {
+    const cell = el("div", "cmp-cell");
+    cell.innerHTML = `<div class="cmp-name">${esc(it.name)} · ${esc(it.summary)}
+       <button class="cmp-rm" title="remove">✕</button></div><div class="cmp-plot"></div>`;
+    cell.querySelector(".cmp-rm").onclick = () => toggleCompare(it);
+    grid.appendChild(cell);
+    return { it, plot: cell.querySelector(".cmp-plot") };
+  });
+  for (const { it, plot } of cells) {
+    try {
+      const res = await jpost(`/api/uploads/${state.current}/wavelet`, { ...params, file_index: it.index });
+      if (token !== cmpToken) return;          // a newer render superseded this one
+      drawScalogram(plot, res, { small: true });
+    } catch (e) { plot.innerHTML = `<span class="empty-note">${esc(e.message)}</span>`; }
   }
+}
+
+function drawScalogram(container, res, opts = {}) {
+  Plotly.react(container, [{
+    type: "heatmap", z: res.power, x: res.time, y: res.scales, colorscale: HEATSCALE,
+    colorbar: { tickfont: PLOT_FONT, thickness: 8 },
+    hovertemplate: "sample %{x}, scale %{y:.1f}: %{z:.3f}<extra></extra>",
+  }], baseLayout({ margin: { l: opts.small ? 42 : 60, r: 10, t: 6, b: opts.small ? 26 : 42 },
+    xaxis: { ...AXIS, title: opts.small ? "" : "sample" },
+    yaxis: { ...AXIS, title: opts.small ? "" : "scale (coarse ↑)", type: "log" } }), CONFIG);
+  if (!opts.small) {
+    $("#waveletInfo").textContent =
+      `${res.wavelet} · ${res.scales.length} scales · peak |CWT| ${res.peak_power.toFixed(3)}`;
+  }
+}
+
+function drawDwt(container, res) {
+  const bands = [{ label: "signal", data: res.signal }, { label: "approx", data: res.approx }]
+    .concat(res.details.map((d, i) => ({ label: res.detail_labels[i], data: d })));
+  const n = bands.length;
+  const gap = 0.03;
+  const h = (1 - gap * (n - 1)) / n;
+  const traces = [];
+  const layout = baseLayout({ margin: { l: 62, r: 14, t: 6, b: 34 }, showlegend: false });
+  bands.forEach((b, i) => {
+    const yName = i === 0 ? "y" : "y" + (i + 1);
+    const xName = i === 0 ? "x" : "x" + (i + 1);
+    const top = 1 - i * (h + gap);
+    const bottom = Math.max(0, top - h);
+    traces.push({
+      x: b.data.map((_, k) => k), y: b.data, mode: "lines", name: b.label,
+      line: { color: i === 0 ? ACCENT : colorFor(i), width: 1.4 },
+      xaxis: xName, yaxis: yName,
+      hovertemplate: `${esc(b.label)} [%{x}]: %{y:.3f}<extra></extra>`,
+    });
+    layout["yaxis" + (i === 0 ? "" : i + 1)] = {
+      ...AXIS, domain: [bottom, top], title: b.label,
+      titlefont: { ...PLOT_FONT, size: 10 }, tickfont: { ...PLOT_FONT, size: 9 },
+    };
+    layout["xaxis" + (i === 0 ? "" : i + 1)] = {
+      ...AXIS, domain: [0, 1], anchor: yName, showticklabels: i === n - 1,
+    };
+  });
+  Plotly.react(container, traces, layout, CONFIG);
+  $("#waveletInfo").textContent =
+    `${res.wavelet} · level ${res.level}/${res.max_level} · approx + ${res.details.length} detail bands`;
 }
 
 // --------------------------------------------------------------------------

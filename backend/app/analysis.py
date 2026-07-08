@@ -72,6 +72,24 @@ def operator_of(instruction: str) -> str:
     return m.group(0).lower() if m else "?"
 
 
+def parse_instruction(instruction: str) -> "tuple[str, list[str]]":
+    """Split an instruction line into ``(operator, [operands])``.
+
+    ``"add r5, r6"``   -> ``("add", ["r5", "r6"])``
+    ``"ldr r1, [r2]"`` -> ``("ldr", ["r1", "[r2]"])``
+    ``"nop"``          -> ``("nop", [])``
+    """
+    s = instruction.strip()
+    if not s:
+        return "?", []
+    parts = s.split(None, 1)
+    op = parts[0].lower()
+    if len(parts) == 1:
+        return op, []
+    operands = [tok.strip() for tok in parts[1].split(",")]
+    return op, [t for t in operands if t]
+
+
 # ---------------------------------------------------------------------------
 # Aligning a trace array to its instruction sequence
 # ---------------------------------------------------------------------------
@@ -168,7 +186,106 @@ def resample_segment(seg: np.ndarray, n_points: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Streaming leakage accumulator
+# Core NICV / SNR / MI computation from per-class moments
+# ---------------------------------------------------------------------------
+def class_metrics(classes: Dict[str, list], L: int, template: bool = True) -> dict:
+    """Compute the full leakage report for one labelling of the traces.
+
+    ``classes`` maps class label -> ``[n, S, Q]`` where ``n`` is the number of
+    traces in the class and ``S``/``Q`` are the per-sample sum and sum-of-squares
+    over those traces (length ``L``).  Works whether the moments were accumulated
+    per-recording or per-file.
+    """
+    eps = config.EPS
+    labels = sorted(classes, key=lambda c: -classes[c][0])
+    labels = [c for c in labels if classes[c][0] > 0]
+    n = sum(classes[c][0] for c in labels)
+    if n == 0 or len(labels) < 1:
+        raise ValueError("no traces accumulated")
+
+    gsum = np.zeros(L)
+    gsumsq = np.zeros(L)
+    for c in labels:
+        gsum += classes[c][1]
+        gsumsq += classes[c][2]
+    gmean = gsum / n
+    gvar = np.maximum(gsumsq / n - gmean * gmean, eps)
+
+    between = np.zeros(L)
+    for c in labels:
+        between += classes[c][1] ** 2 / classes[c][0]
+    between = np.maximum(between / n - gmean * gmean, 0.0)
+
+    nicv = np.clip(between / gvar, 0.0, 1.0)
+    within = np.maximum(gvar - between, eps)
+    snr = between / within
+    mi = -0.5 * np.log2(np.clip(1.0 - nicv, 1e-9, 1.0))
+
+    per_class_peak: Dict[str, float] = {}
+    for c in labels:
+        n_c, s_c = classes[c][0], classes[c][1]
+        n_r = n - n_c
+        s_r = gsum - s_c
+        btw = s_c ** 2 / n_c
+        if n_r > 0:
+            btw = btw + s_r ** 2 / n_r
+        btw = np.maximum(btw / n - gmean * gmean, 0.0)
+        per_class_peak[c] = float(np.clip(btw / gvar, 0.0, 1.0).max())
+
+    mean_traces = {c: (classes[c][1] / classes[c][0]).round(6).tolist() for c in labels}
+    peak_idx = int(np.argmax(nicv))
+    attack = ({"available": False, "reason": "need >= 2 classes"} if len(labels) < 2
+              else _template_attack(labels, classes, nicv, within, L))
+
+    return {
+        "n_points": L,
+        "sample_axis": list(range(L)),
+        "classes": labels,
+        "class_counts": {c: int(classes[c][0]) for c in labels},
+        "n_classes": len(labels),
+        "total": int(n),
+        "nicv": nicv.round(6).tolist(),
+        "snr": snr.round(6).tolist(),
+        "mi_bits": mi.round(6).tolist(),
+        "global_mean": gmean.round(6).tolist(),
+        "mean_traces": mean_traces,
+        "per_class_nicv_peak": {c: round(v, 6) for c, v in per_class_peak.items()},
+        "peak_sample": peak_idx,
+        "peak_nicv": float(nicv[peak_idx]),
+        "template_attack": attack,
+    }
+
+
+def _template_attack(labels, classes, nicv, within, L) -> dict:
+    """Model-based Gaussian template classifier accuracy (balanced) + confusion."""
+    c = len(labels)
+    k = min(config.TEMPLATE_TOP_K, L)
+    idx = np.argsort(nicv)[-k:]
+    var = np.maximum(within[idx], config.EPS)
+    means = np.stack([classes[lb][1][idx] / classes[lb][0] for lb in labels])  # (C, K)
+    rng = np.random.default_rng(0)
+    m = config.TEMPLATE_MC
+    confusion = np.zeros((c, c), dtype=np.int64)
+    for ci in range(c):
+        samples = means[ci] + rng.normal(size=(m, k)) * np.sqrt(var)
+        d = ((samples[:, None, :] - means[None, :, :]) ** 2 / var).sum(axis=2)
+        for p in d.argmin(axis=1):
+            confusion[ci, p] += 1
+    acc_balanced = float(np.trace(confusion) / confusion.sum())
+    row_sums = confusion.sum(axis=1, keepdims=True)
+    return {
+        "available": True,
+        "accuracy": round(acc_balanced, 4),
+        "baseline": round(1.0 / c, 4),
+        "labels": labels,
+        "confusion": (confusion / np.maximum(row_sums, 1)).round(4).tolist(),
+        "note": "Balanced accuracy of a Gaussian template classifier (model-based, "
+                "diagonal covariance) over the top-K most leaky samples.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Streaming leakage accumulator (per-recording; used by tests & simple cases)
 # ---------------------------------------------------------------------------
 class LeakageAccumulator:
     """Accumulates per-class moments to compute NICV / SNR / MI in one pass."""
@@ -195,124 +312,11 @@ class LeakageAccumulator:
     def total(self) -> int:
         return sum(self.counts.values())
 
-    def _global_moments(self) -> Tuple[np.ndarray, np.ndarray, int]:
-        n = self.total
-        gsum = np.zeros(self.n_points)
-        gsumsq = np.zeros(self.n_points)
-        for op in self.counts:
-            gsum += self.sums[op]
-            gsumsq += self.sumsqs[op]
-        return gsum, gsumsq, n
-
     def compute(self) -> dict:
-        """Return the full leakage report as JSON-serialisable primitives."""
-        eps = config.EPS
-        ops = sorted(self.counts, key=lambda o: -self.counts[o])
-        gsum, gsumsq, n = self._global_moments()
-        if n == 0:
-            raise ValueError("no instructions accumulated")
-
-        gmean = gsum / n
-        gvar = np.maximum(gsumsq / n - gmean * gmean, eps)
-
-        # Between-class variance: sum_c S_c^2 / n_c / N - gmean^2.
-        between = np.zeros(self.n_points)
-        for op in ops:
-            between += self.sums[op] ** 2 / self.counts[op]
-        between = np.maximum(between / n - gmean * gmean, 0.0)
-
-        nicv = np.clip(between / gvar, 0.0, 1.0)
-        within = np.maximum(gvar - between, eps)
-        snr = between / within
-        # Gaussian mutual-information estimate (bits): -0.5 log2(1 - NICV).
-        mi = -0.5 * np.log2(np.clip(1.0 - nicv, 1e-9, 1.0))
-
-        # One-vs-rest NICV per operator (free from the same moments).
-        per_op_curve: Dict[str, List[float]] = {}
-        per_op_peak: Dict[str, float] = {}
-        for op in ops:
-            n_o = self.counts[op]
-            s_o = self.sums[op]
-            n_r = n - n_o
-            s_r = gsum - s_o
-            btw = s_o ** 2 / n_o
-            if n_r > 0:
-                btw = btw + s_r ** 2 / n_r
-            btw = np.maximum(btw / n - gmean * gmean, 0.0)
-            curve = np.clip(btw / gvar, 0.0, 1.0)
-            per_op_curve[op] = curve.round(6).tolist()
-            per_op_peak[op] = float(curve.max())
-
-        mean_traces = {op: (self.sums[op] / self.counts[op]).round(6).tolist() for op in ops}
-
-        peak_idx = int(np.argmax(nicv))
-        attack = model_based_template_attack(self, ops, nicv, within, gmean)
-
-        return {
-            "n_points": self.n_points,
-            "sample_axis": list(range(self.n_points)),
-            "operators": ops,
-            "operator_counts": {op: int(self.counts[op]) for op in ops},
-            "total_instructions": int(n),
-            "nicv": nicv.round(6).tolist(),
-            "snr": snr.round(6).tolist(),
-            "mi_bits": mi.round(6).tolist(),
-            "global_mean": gmean.round(6).tolist(),
-            "mean_traces": mean_traces,
-            "per_operator_nicv_peak": {op: round(v, 6) for op, v in per_op_peak.items()},
-            "per_operator_nicv_curve": per_op_curve,
-            "peak_sample": peak_idx,
-            "peak_nicv": float(nicv[peak_idx]),
-            "template_attack": attack,
-        }
-
-
-def model_based_template_attack(
-    acc: "LeakageAccumulator",
-    ops: List[str],
-    nicv: np.ndarray,
-    within: np.ndarray,
-    gmean: np.ndarray,
-) -> dict:
-    """Estimate operator-classification accuracy with a Gaussian template model.
-
-    Rather than re-reading the whole dataset, we build one Gaussian template per
-    operator from the accumulated moments (mean at the top-K most leaky samples,
-    shared diagonal within-class variance) and Monte-Carlo the classification
-    accuracy.  Equal draws per class => *balanced* accuracy, so an imbalanced
-    operator mix cannot inflate the score.  The random baseline is ``1/C``.
-    """
-    ops = [op for op in ops if acc.counts[op] > 0]
-    c = len(ops)
-    if c < 2:
-        return {"available": False, "reason": "need >= 2 operators"}
-
-    k = min(config.TEMPLATE_TOP_K, acc.n_points)
-    idx = np.argsort(nicv)[-k:]
-    var = np.maximum(within[idx], config.EPS)
-    means = np.stack([acc.sums[op][idx] / acc.counts[op] for op in ops])  # (C, K)
-
-    rng = np.random.default_rng(0)
-    m = config.TEMPLATE_MC
-    confusion = np.zeros((c, c), dtype=np.int64)
-    for ci in range(c):
-        samples = means[ci] + rng.normal(size=(m, k)) * np.sqrt(var)
-        # Nearest template in variance-normalised (whitened) space.
-        d = ((samples[:, None, :] - means[None, :, :]) ** 2 / var).sum(axis=2)
-        preds = d.argmin(axis=1)
-        for p in preds:
-            confusion[ci, p] += 1
-
-    acc_balanced = float(np.trace(confusion) / confusion.sum())
-    row_sums = confusion.sum(axis=1, keepdims=True)
-    conf_norm = (confusion / np.maximum(row_sums, 1)).round(4).tolist()
-    return {
-        "available": True,
-        "accuracy": round(acc_balanced, 4),
-        "baseline": round(1.0 / c, 4),
-        "labels": ops,
-        "confusion": conf_norm,
-        "top_k_samples": sorted(int(i) for i in idx),
-        "note": "Balanced accuracy of a Gaussian template classifier (model-based, "
-                "diagonal covariance) over the top-K most leaky samples.",
-    }
+        classes = {op: [self.counts[op], self.sums[op], self.sumsqs[op]] for op in self.counts}
+        r = class_metrics(classes, self.n_points)
+        # Back-compat aliases used by earlier callers / tests.
+        r["operators"] = r["classes"]
+        r["operator_counts"] = r["class_counts"]
+        r["total_instructions"] = r["total"]
+        return r

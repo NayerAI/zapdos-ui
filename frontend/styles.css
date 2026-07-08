@@ -191,6 +191,52 @@ textarea.text-input { width: 100%; resize: vertical; }
 .attack-stat .big { font-size: 30px; font-weight: 700; color: var(--accent); }
 .attack-stat .lbl { font-size: 12px; color: var(--text-3); }
 
+.btn.small { padding: 5px 11px; font-size: 12px; }
+.controls-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.chk { display: inline-flex; align-items: center; gap: 6px; padding: 8px 0; }
+.chk input { width: 15px; height: 15px; accent-color: var(--accent); }
+
+/* filter clauses */
+.filters { margin: 8px 0 4px; border-top: 1px solid var(--border); padding-top: 12px; }
+.filters-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.filters-head span { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .4px; }
+.clause-list { display: flex; flex-direction: column; gap: 8px; }
+.clause { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+.clause .cl-lab { font-size: 12px; color: var(--text-3); }
+.clause .cl-idx { width: 64px; }
+.clause .cl-op { min-width: 120px; }
+.clause .cl-o1, .clause .cl-o2 { width: 120px; }
+.clause .cl-rm { margin-left: auto; background: none; border: none; color: var(--text-3);
+  cursor: pointer; font-size: 13px; padding: 4px 6px; }
+.clause .cl-rm:hover { color: var(--danger); }
+
+/* wavelet lab layout */
+.wv-layout { display: grid; grid-template-columns: 300px 1fr; gap: 18px; }
+@media (max-width: 900px) { .wv-layout { grid-template-columns: 1fr; } }
+.wv-tracelist { max-height: 520px; display: flex; flex-direction: column; }
+.trace-list { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.trace-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  cursor: pointer; font-size: 12px; }
+.trace-item:hover { border-color: var(--border-2); }
+.trace-item.active { border-color: var(--accent); background: #1d1c14; }
+.trace-item.cmp { border-left: 3px solid var(--blue); }
+.trace-item .ti-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace-item .ti-sum { color: var(--accent-2); font-size: 11px; }
+.trace-item .ti-cmp { background: none; border: 1px solid var(--border-2); color: var(--text-2);
+  border-radius: 6px; cursor: pointer; width: 24px; height: 22px; line-height: 1; }
+.trace-item.cmp .ti-cmp { background: var(--blue); color: #fff; border-color: var(--blue); }
+.scalo-title { font-size: 13px; color: var(--text-2); margin-bottom: 6px; font-weight: 600; }
+
+.cmp-head { display: flex; align-items: center; justify-content: space-between; }
+.compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 8px; }
+.cmp-cell { border: 1px solid var(--border); border-radius: 10px; padding: 8px; background: var(--surface-2); }
+.cmp-name { font-size: 12px; color: var(--text-2); margin-bottom: 4px; display: flex; justify-content: space-between; }
+.cmp-name .cmp-rm { background: none; border: none; color: var(--text-3); cursor: pointer; }
+.cmp-name .cmp-rm:hover { color: var(--danger); }
+.cmp-plot { height: 240px; }
+
 /* ---------- Comments ---------- */
 .comment-form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
 .comment-form input { max-width: 260px; }
