@@ -49,14 +49,15 @@ in one streaming pass with small memory.
 - **Waveform explorer** — plots one **aggregated full-resolution trace per file**.
   Choose the **aggregator** over the recordings (mean / median / first / last /
   min / max / std). **Add/remove filter clauses** on the instruction sequence —
-  operator *and/or* operands at a chosen instruction index, ANDed together (e.g.
-  *"instruction 10 = `mov` with operand 2 = `r3`"*). Overlay or aggregate
-  (mean ± 10–90% band); colour by file or by the operator at a chosen position.
-- **Wavelet lab** — the same aggregator + filters produce a **list of matching
-  traces**; click one to see its **CWT scalogram** or **multilevel DWT**. Tunable
-  wavelet (`morl`, `mexh`, `gaus`, `cmor`, …; `db/sym/coif` for DWT), scale count
-  and range, mean-centering and log-power. **Mark traces as "compare"** to view
-  several scalograms side by side.
+  operator *and/or* operands at a chosen instruction index — combined with **AND
+  or OR** (e.g. *"instr 10 = `mov` **or** instr 10 = `adcs`"*). Overlay or
+  aggregate (mean ± 10–90% band); colour by file or by the operator at a position.
+- **Wavelet lab** — the same aggregator + AND/OR filters produce a **list of
+  matching traces**; click one to see its **CWT scalogram** or **multilevel DWT**.
+  Tunable wavelet (`morl`, `mexh`, `gaus`, `cmor`, …; `db/sym/coif` for DWT), scale
+  count and range, mean-centering and log-power. **Mark traces as "compare"** to
+  view several scalograms side by side, or switch to **Difference (A − B)** to see
+  a signed scalogram-difference heatmap of two traces.
 - **Comments** — attach notes to each uploaded dataset.
 
 ---

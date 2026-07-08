@@ -2,18 +2,13 @@
 
 Provides:
 * a continuous wavelet transform (CWT) scalogram of a single signal,
-* a discrete wavelet transform (DWT) multilevel decomposition, and
-* a *wavelet-domain NICV* — where in the time-frequency plane does the
-  operator leak? — computed from a group of signals grouped by operator.
+* the difference of two scalograms (scalogram A - scalogram B), and
+* a discrete wavelet transform (DWT) multilevel decomposition.
 """
 from __future__ import annotations
 
-from typing import Dict, List
-
 import numpy as np
 import pywt
-
-from . import config
 
 # Continuous wavelets PyWavelets exposes for CWT.
 CWT_WAVELETS = ["morl", "mexh", "gaus1", "gaus2", "cgau1", "cmor1.5-1.0", "shan1.5-1.0"]
@@ -31,13 +26,11 @@ def _scales(num: int, n_points: int, min_scale=None, max_scale=None) -> np.ndarr
     return np.geomspace(lo, hi, num)
 
 
-def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 64,
-                  min_scale=None, max_scale=None, normalize: bool = False,
-                  logpower: bool = False) -> dict:
-    """CWT scalogram (magnitude) of a 1-D ``signal`` with tunable scales."""
+def _cwt_power(signal: np.ndarray, wavelet: str, num_scales: int,
+               min_scale, max_scale, normalize: bool, logpower: bool):
+    """Return (power, scales, freqs) for one signal — shared by scalogram/diff."""
     signal = np.asarray(signal, dtype=np.float64).ravel()
-    n = signal.size
-    scales = _scales(num_scales, n, min_scale, max_scale)
+    scales = _scales(num_scales, signal.size, min_scale, max_scale)
     if wavelet not in CWT_WAVELETS:
         wavelet = "morl"
     sig = signal - signal.mean() if normalize else signal
@@ -45,14 +38,47 @@ def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 6
     power = np.abs(coeffs)
     if logpower:
         power = np.log1p(power)
+    return power, scales, np.asarray(freqs), signal, wavelet
+
+
+def cwt_scalogram(signal: np.ndarray, wavelet: str = "morl", num_scales: int = 64,
+                  min_scale=None, max_scale=None, normalize: bool = False,
+                  logpower: bool = False) -> dict:
+    """CWT scalogram (magnitude) of a 1-D ``signal`` with tunable scales."""
+    power, scales, freqs, signal, wavelet = _cwt_power(
+        signal, wavelet, num_scales, min_scale, max_scale, normalize, logpower)
+    n = signal.size
     return {
         "wavelet": wavelet,
         "time": list(range(n)),
         "scales": scales.round(4).tolist(),
-        "frequencies": np.asarray(freqs).round(6).tolist(),
+        "frequencies": freqs.round(6).tolist(),
         "power": power.round(6).tolist(),          # shape (num_scales, n)
         "signal": signal.round(6).tolist(),
         "peak_power": float(power.max()),
+    }
+
+
+def scalogram_difference(sig_a: np.ndarray, sig_b: np.ndarray, label_a: str, label_b: str,
+                         wavelet: str = "morl", num_scales: int = 64,
+                         min_scale=None, max_scale=None, normalize: bool = False,
+                         logpower: bool = False) -> dict:
+    """Difference of two scalograms: |CWT(A)| - |CWT(B)| over the shared plane."""
+    pa, scales, freqs, sa, wavelet = _cwt_power(
+        sig_a, wavelet, num_scales, min_scale, max_scale, normalize, logpower)
+    pb, _, _, sb, _ = _cwt_power(
+        sig_b, wavelet, num_scales, min_scale, max_scale, normalize, logpower)
+    n = min(pa.shape[1], pb.shape[1])              # guard unequal lengths
+    diff = pa[:, :n] - pb[:, :n]
+    return {
+        "wavelet": wavelet,
+        "time": list(range(n)),
+        "scales": scales.round(4).tolist(),
+        "frequencies": freqs.round(6).tolist(),
+        "diff": diff.round(6).tolist(),            # shape (num_scales, n), signed
+        "peak_abs": float(np.abs(diff).max()),
+        "label_a": label_a,
+        "label_b": label_b,
     }
 
 

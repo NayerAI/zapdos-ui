@@ -198,8 +198,10 @@ textarea.text-input { width: 100%; resize: vertical; }
 
 /* filter clauses */
 .filters { margin: 8px 0 4px; border-top: 1px solid var(--border); padding-top: 12px; }
-.filters-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.filters-head span { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .4px; }
+.filters-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 10px; }
+.filters-head > span { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .4px; }
+.filter-actions { display: flex; align-items: center; gap: 10px; }
+.seg .chip { padding: 4px 10px; font-size: 11px; }
 .clause-list { display: flex; flex-direction: column; gap: 8px; }
 .clause { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }

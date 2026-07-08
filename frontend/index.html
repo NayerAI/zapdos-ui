@@ -133,8 +133,14 @@
           <div class="control-row" id="explorerControls"></div>
           <div class="filters">
             <div class="filters-head">
-              <span>Filters — all must match</span>
-              <button id="exAddClause" class="btn ghost small">+ Add filter</button>
+              <span>Filters</span>
+              <div class="filter-actions">
+                <span class="seg combine-seg" id="exCombine">
+                  <button class="chip active" data-v="and">all (AND)</button>
+                  <button class="chip" data-v="or">any (OR)</button>
+                </span>
+                <button id="exAddClause" class="btn ghost small">+ Add filter</button>
+              </div>
             </div>
             <div id="exClauses" class="clause-list"></div>
           </div>
@@ -155,8 +161,14 @@
           <div class="control-row" id="waveletControls"></div>
           <div class="filters">
             <div class="filters-head">
-              <span>Filters — all must match</span>
-              <button id="wvAddClause" class="btn ghost small">+ Add filter</button>
+              <span>Filters</span>
+              <div class="filter-actions">
+                <span class="seg combine-seg" id="wvCombine">
+                  <button class="chip active" data-v="and">all (AND)</button>
+                  <button class="chip" data-v="or">any (OR)</button>
+                </span>
+                <button id="wvAddClause" class="btn ghost small">+ Add filter</button>
+              </div>
             </div>
             <div id="wvClauses" class="clause-list"></div>
           </div>
@@ -177,8 +189,14 @@
         </div>
         <div class="card" id="wvCompareCard" hidden>
           <div class="cmp-head">
-            <h3>Comparison</h3>
-            <button id="wvClearCompare" class="btn ghost small">clear</button>
+            <h3>Comparison <span id="wvCompareCount" class="run-info"></span></h3>
+            <div class="filter-actions">
+              <span class="seg" id="wvCompareMode">
+                <button class="chip active" data-v="individual">Individual</button>
+                <button class="chip" data-v="difference">Difference (A − B)</button>
+              </span>
+              <button id="wvClearCompare" class="btn ghost small">clear</button>
+            </div>
           </div>
           <div id="wvCompareGrid" class="compare-grid"></div>
         </div>

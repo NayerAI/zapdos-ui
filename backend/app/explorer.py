@@ -109,13 +109,13 @@ def _match_clause(manifest, f, clause) -> bool:
     return True
 
 
-def _match_files(manifest, n_files, clauses) -> List[int]:
+def _match_files(manifest, n_files, clauses, combine: str = "and") -> List[int]:
     clauses = clauses or []
-    out = []
-    for f in range(n_files):
-        if all(_match_clause(manifest, f, c) for c in clauses):
-            out.append(f)
-    return out
+    if not clauses:
+        return list(range(n_files))
+    reduce = any if combine == "or" else all
+    return [f for f in range(n_files)
+            if reduce(_match_clause(manifest, f, c) for c in clauses)]
 
 
 def _group_key(manifest, f, group_by, group_index) -> str:
@@ -134,7 +134,7 @@ def _group_key(manifest, f, group_by, group_index) -> str:
 # ---------------------------------------------------------------------------
 def waveforms(upload_id: str, clauses: list, aggregator: str = "mean",
               mode: str = "overlay", group_by: str = "file",
-              group_index=None, max_traces: int = 300) -> dict:
+              group_index=None, max_traces: int = 300, combine: str = "and") -> dict:
     loaded = _load(upload_id)
     if loaded is None:
         return {"available": False, "reason": "no store for this upload"}
@@ -142,7 +142,7 @@ def waveforms(upload_id: str, clauses: list, aggregator: str = "mean",
     L = int(manifest["L"])
     ai = _agg_index(manifest, aggregator)
     n_files = int(stacks.shape[0])
-    files = _match_files(manifest, n_files, clauses)
+    files = _match_files(manifest, n_files, clauses, combine)
     time = list(range(L))
     highlight = _highlight(manifest, files, clauses)
     cap = min(int(max_traces), OVERLAY_HARD_CAP)
@@ -193,13 +193,13 @@ def _highlight(manifest, files, clauses):
 # ---------------------------------------------------------------------------
 # trace list + single signal (wavelet lab)
 # ---------------------------------------------------------------------------
-def list_traces(upload_id: str, clauses: list, max_items: int = 2000) -> dict:
+def list_traces(upload_id: str, clauses: list, combine: str = "and", max_items: int = 2000) -> dict:
     loaded = _load(upload_id)
     if loaded is None:
         return {"available": False, "reason": "no store"}
     stacks, manifest = loaded
     n_files = int(stacks.shape[0])
-    files = _match_files(manifest, n_files, clauses)
+    files = _match_files(manifest, n_files, clauses, combine)
     items = []
     for f in files[:max_items]:
         ops = _ops(manifest, f)
@@ -220,13 +220,14 @@ def signal_for_file(upload_id: str, file_index: int, aggregator: str = "mean") -
     return np.asarray(stacks[file_index, ai, :], dtype=np.float64)
 
 
-def signal_for_filter(upload_id: str, clauses: list, aggregator: str = "mean") -> Optional[np.ndarray]:
+def signal_for_filter(upload_id: str, clauses: list, aggregator: str = "mean",
+                      combine: str = "and") -> Optional[np.ndarray]:
     loaded = _load(upload_id)
     if loaded is None:
         return None
     stacks, manifest = loaded
     n_files = int(stacks.shape[0])
-    files = _match_files(manifest, n_files, clauses)
+    files = _match_files(manifest, n_files, clauses, combine)
     if not files:
         return None
     ai = _agg_index(manifest, aggregator)

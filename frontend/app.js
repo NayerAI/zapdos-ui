@@ -8,6 +8,8 @@ const CAT = ["#3987e5", "#199e70", "#c98500", "#9085e9", "#e66767",
              "#7bd0a8", "#e0a0c0"];
 const ACCENT = "#f5d90a";
 const HEATSCALE = "Viridis";
+// Diverging scale for scalogram differences: blue (B>A) → dark (equal) → red (A>B).
+const DIFF_SCALE = [[0.0, "#2a6fd6"], [0.5, "#1a1a19"], [1.0, "#e0603f"]];
 
 const PLOT_FONT = { color: "#c3c2b7", family: "-apple-system, Segoe UI, sans-serif", size: 12 };
 const AXIS = { gridcolor: "#2a2a28", zerolinecolor: "#34332f", linecolor: "#34332f",
@@ -424,6 +426,7 @@ function buildExplorerControls() {
   $("#exClauses").innerHTML = "";
   addClauseRow("exClauses");
   $("#exAddClause").onclick = () => addClauseRow("exClauses");
+  wireSeg("exCombine", runExplorer);
   $("#runExplorer").onclick = runExplorer;
   runExplorer();
 }
@@ -441,6 +444,7 @@ async function runExplorer() {
   const gi = $("#exGroupIdx").value;
   const body = {
     clauses: readClauses("exClauses"),
+    combine: segValue("exCombine") || "and",
     aggregator: $("#exAgg").value,
     mode: $("#exMode").value,
     group_by: $("#exGroup").value,
@@ -511,6 +515,15 @@ function hexA(hex, a) {
   return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a})`;
 }
 
+// segmented AND/OR-style toggles
+function segValue(id) { const b = $("#" + id + " .chip.active"); return b ? b.dataset.v : null; }
+function wireSeg(id, onChange) {
+  $$("#" + id + " .chip").forEach((c) => (c.onclick = () => {
+    $$("#" + id + " .chip").forEach((x) => x.classList.toggle("active", x === c));
+    if (onChange) onChange(c.dataset.v);
+  }));
+}
+
 // --------------------------------------------------------------------------
 // WAVELET LAB
 // --------------------------------------------------------------------------
@@ -556,6 +569,8 @@ async function buildWaveletControls() {
   $("#wvClauses").innerHTML = "";
   addClauseRow("wvClauses");
   $("#wvAddClause").onclick = () => addClauseRow("wvClauses");
+  wireSeg("wvCombine", refreshWaveletTraceList);
+  wireSeg("wvCompareMode", renderCompareGrid);
   $("#wvApply").onclick = refreshWaveletTraceList;
   $("#wvClearCompare").onclick = () => { state.wvCompare = []; renderCompareGrid(); refreshTraceListMarks(); };
   refreshWaveletTraceList();
@@ -589,9 +604,10 @@ function waveletParams() {
 
 async function refreshWaveletTraceList() {
   const clauses = readClauses("wvClauses");
+  const combine = segValue("wvCombine") || "and";
   $("#waveletInfo").textContent = "filtering…";
   let res;
-  try { res = await jpost(`/api/uploads/${state.current}/traces`, { clauses }); }
+  try { res = await jpost(`/api/uploads/${state.current}/traces`, { clauses, combine }); }
   catch (e) { toast("Filter error: " + e.message, "err"); return; }
   $("#waveletInfo").textContent = "";
   state.wvTraces = res.items || [];
@@ -649,23 +665,62 @@ function toggleCompare(it) {
   renderCompareGrid();
 }
 
+function cmpCell(grid, name, removeIt) {
+  const cell = el("div", "cmp-cell");
+  const rm = removeIt ? `<button class="cmp-rm" title="remove">✕</button>` : "";
+  cell.innerHTML = `<div class="cmp-name"><span>${esc(name)}</span>${rm}</div><div class="cmp-plot"></div>`;
+  if (removeIt) cell.querySelector(".cmp-rm").onclick = () => toggleCompare(removeIt);
+  grid.appendChild(cell);
+  return cell.querySelector(".cmp-plot");
+}
+function diffParams() {
+  const p = waveletParams();
+  return { aggregator: p.aggregator, wavelet: p.wavelet, num_scales: p.num_scales,
+           min_scale: p.min_scale, max_scale: p.max_scale,
+           normalize: p.normalize, logpower: p.logpower };
+}
+
 let cmpToken = 0;
 async function renderCompareGrid() {
   const card = $("#wvCompareCard"), grid = $("#wvCompareGrid");
   const token = ++cmpToken;                    // guard against overlapping renders
+  const mode = segValue("wvCompareMode") || "individual";
+  $("#wvCompareCount").textContent = state.wvCompare.length ? `· ${state.wvCompare.length} selected` : "";
   if (!state.wvCompare.length) { card.hidden = true; grid.innerHTML = ""; return; }
   card.hidden = false;
   grid.innerHTML = "";
   const params = { ...waveletParams(), kind: "scalogram" };
-  // Build all cells up-front (synchronously) so concurrent calls can't duplicate them.
-  const cells = state.wvCompare.map((it) => {
-    const cell = el("div", "cmp-cell");
-    cell.innerHTML = `<div class="cmp-name">${esc(it.name)} · ${esc(it.summary)}
-       <button class="cmp-rm" title="remove">✕</button></div><div class="cmp-plot"></div>`;
-    cell.querySelector(".cmp-rm").onclick = () => toggleCompare(it);
-    grid.appendChild(cell);
-    return { it, plot: cell.querySelector(".cmp-plot") };
-  });
+
+  if (mode === "difference") {
+    if (state.wvCompare.length !== 2) {
+      grid.innerHTML = `<div class="empty-note">Difference needs exactly 2 traces —
+        select ${state.wvCompare.length < 2 ? "one more" : "fewer"}
+        (currently ${state.wvCompare.length}). A − B uses the first two marked.</div>`;
+      return;
+    }
+    const [A, B] = state.wvCompare;
+    const pa = cmpCell(grid, `${A.name} · ${A.summary}  (A)`, A);
+    const pb = cmpCell(grid, `${B.name} · ${B.summary}  (B)`, B);
+    const pd = cmpCell(grid, `A − B:  ${A.name} − ${B.name}`, null);
+    try {
+      const [ra, rb, rd] = await Promise.all([
+        jpost(`/api/uploads/${state.current}/wavelet`, { ...params, file_index: A.index }),
+        jpost(`/api/uploads/${state.current}/wavelet`, { ...params, file_index: B.index }),
+        jpost(`/api/uploads/${state.current}/wavelet/diff`,
+          { ...diffParams(), file_a: A.index, file_b: B.index, label_a: A.name, label_b: B.name }),
+      ]);
+      if (token !== cmpToken) return;
+      drawScalogram(pa, ra, { small: true });
+      drawScalogram(pb, rb, { small: true });
+      drawScaloDiff(pd, rd);
+    } catch (e) { toast("Difference error: " + e.message, "err"); }
+    return;
+  }
+
+  // individual: build cells up-front so concurrent calls can't duplicate them
+  const cells = state.wvCompare.map((it) => ({
+    it, plot: cmpCell(grid, `${it.name} · ${it.summary}`, it),
+  }));
   for (const { it, plot } of cells) {
     try {
       const res = await jpost(`/api/uploads/${state.current}/wavelet`, { ...params, file_index: it.index });
@@ -673,6 +728,17 @@ async function renderCompareGrid() {
       drawScalogram(plot, res, { small: true });
     } catch (e) { plot.innerHTML = `<span class="empty-note">${esc(e.message)}</span>`; }
   }
+}
+
+function drawScaloDiff(container, res) {
+  const amax = res.peak_abs || 1;
+  Plotly.react(container, [{
+    type: "heatmap", z: res.diff, x: res.time, y: res.scales,
+    colorscale: DIFF_SCALE, zmid: 0, zmin: -amax, zmax: amax,
+    colorbar: { tickfont: PLOT_FONT, thickness: 8 },
+    hovertemplate: "sample %{x}, scale %{y:.1f}: Δ %{z:.3f}<extra></extra>",
+  }], baseLayout({ margin: { l: 42, r: 10, t: 6, b: 26 },
+    xaxis: { ...AXIS, title: "" }, yaxis: { ...AXIS, title: "", type: "log" } }), CONFIG);
 }
 
 function drawScalogram(container, res, opts = {}) {

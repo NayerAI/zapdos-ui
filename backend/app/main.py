@@ -128,6 +128,7 @@ def explorer_meta(upload_id: str):
 
 class WaveformQuery(BaseModel):
     clauses: list = []             # [{instr_index, operator?, operands:[{slot,value}]}]
+    combine: str = "and"           # and | or
     aggregator: str = "mean"
     mode: str = "overlay"          # overlay | aggregate
     group_by: str = "file"         # file | operator | none
@@ -140,18 +141,19 @@ def query_waveforms(upload_id: str, q: WaveformQuery):
     if not storage.get_upload(upload_id):
         raise HTTPException(404, "upload not found")
     return explorer.waveforms(upload_id, q.clauses, q.aggregator, q.mode,
-                              q.group_by, q.group_index, q.max_traces)
+                              q.group_by, q.group_index, q.max_traces, q.combine)
 
 
 class TraceListQuery(BaseModel):
     clauses: list = []
+    combine: str = "and"
 
 
 @app.post("/api/uploads/{upload_id}/traces")
 def query_traces(upload_id: str, q: TraceListQuery):
     if not storage.get_upload(upload_id):
         raise HTTPException(404, "upload not found")
-    return explorer.list_traces(upload_id, q.clauses)
+    return explorer.list_traces(upload_id, q.clauses, q.combine)
 
 
 # ---------------------------------------------------------------------------
@@ -167,8 +169,23 @@ class WaveletQuery(BaseModel):
     logpower: bool = False
     level: Optional[int] = None
     aggregator: str = "mean"
+    combine: str = "and"
     file_index: Optional[int] = None    # a specific trace...
     clauses: list = []                  # ...or the aggregate of a filtered set
+
+
+class WaveletDiffQuery(BaseModel):
+    file_a: int
+    file_b: int
+    aggregator: str = "mean"
+    wavelet: str = "morl"
+    num_scales: int = 64
+    min_scale: Optional[float] = None
+    max_scale: Optional[float] = None
+    normalize: bool = False
+    logpower: bool = False
+    label_a: str = "A"
+    label_b: str = "B"
 
 
 @app.get("/api/wavelets/options")
@@ -184,7 +201,7 @@ def query_wavelet(upload_id: str, q: WaveletQuery):
     if q.file_index is not None:
         sig = explorer.signal_for_file(upload_id, q.file_index, q.aggregator)
     else:
-        sig = explorer.signal_for_filter(upload_id, q.clauses, q.aggregator)
+        sig = explorer.signal_for_filter(upload_id, q.clauses, q.aggregator, q.combine)
     if sig is None:
         raise HTTPException(400, "no signal matched the selection")
 
@@ -192,6 +209,19 @@ def query_wavelet(upload_id: str, q: WaveletQuery):
         return wavelets.dwt_levels(sig, q.wavelet, q.level)
     return wavelets.cwt_scalogram(sig, q.wavelet, q.num_scales, q.min_scale,
                                   q.max_scale, q.normalize, q.logpower)
+
+
+@app.post("/api/uploads/{upload_id}/wavelet/diff")
+def query_wavelet_diff(upload_id: str, q: WaveletDiffQuery):
+    if not storage.get_upload(upload_id):
+        raise HTTPException(404, "upload not found")
+    sa = explorer.signal_for_file(upload_id, q.file_a, q.aggregator)
+    sb = explorer.signal_for_file(upload_id, q.file_b, q.aggregator)
+    if sa is None or sb is None:
+        raise HTTPException(400, "one of the traces was not found")
+    return wavelets.scalogram_difference(sa, sb, q.label_a, q.label_b, q.wavelet,
+                                         q.num_scales, q.min_scale, q.max_scale,
+                                         q.normalize, q.logpower)
 
 
 # ---------------------------------------------------------------------------
