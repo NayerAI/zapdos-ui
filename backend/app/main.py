@@ -232,5 +232,16 @@ def health():
     return {"status": "ok", "version": app.version}
 
 
+class RevalidatingStatic(StaticFiles):
+    """Serve the SPA assets with ``Cache-Control: no-cache`` so browsers always
+    revalidate (cheap 304 via ETag) and never run a stale ``app.js``/``styles.css``
+    after an update — the usual cause of "I updated but nothing changed"."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
 if config.FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(config.FRONTEND_DIR), html=True), name="frontend")
+    app.mount("/", RevalidatingStatic(directory=str(config.FRONTEND_DIR), html=True), name="frontend")
