@@ -493,7 +493,7 @@ function drawExplorer(res, groupBy) {
         line: { color: hexA(c, groupBy === "none" ? .5 : .6), width: 1 },
         hovertemplate: `${esc(s.label)}<extra>${esc(s.group)}</extra>` });
     });
-    info.textContent = `${res.aggregator} · showing ${res.shown} of ${fmt(res.total_matched)} files matched`;
+    info.textContent = `${res.aggregator} · showing ${res.shown ?? res.series.length} of ${fmt(res.total_matched)} files matched`;
   }
 
   // Shade the target instruction window when a single index is filtered.
