@@ -13,12 +13,15 @@ Supports:
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Dict, List, Optional
 
 import numpy as np
 
 from . import storage
+
+EMPTY = "∅"       # label for a missing operand (matches leakage.py)
 
 OVERLAY_HARD_CAP = 1000
 
@@ -218,6 +221,58 @@ def signal_for_file(upload_id: str, file_index: int, aggregator: str = "mean") -
         return None
     ai = _agg_index(manifest, aggregator)
     return np.asarray(stacks[file_index, ai, :], dtype=np.float64)
+
+
+def parse_class_def_id(def_id: str):
+    """``op@10`` -> (operator, 10, None); ``opnd0@10`` -> (operand, 10, 0)."""
+    if def_id.startswith("op@"):
+        try:
+            return "operator", int(def_id[3:]), None
+        except ValueError:
+            return None
+    m = re.fullmatch(r"opnd(\d+)@(\d+)", def_id)
+    if m:
+        return "operand", int(m.group(2)), int(m.group(1))
+    return None
+
+
+def recordings_for_class_def(upload_id: str, def_id: str, max_recs: int = 240):
+    """Return ``(recs (M,L), labels)`` — raw single-shot traces labelled by the
+    value of the chosen class definition at their instruction position."""
+    parsed = parse_class_def_id(def_id)
+    if parsed is None:
+        return None, None
+    kind, k, slot = parsed
+    manifest = storage.load_manifest(upload_id)
+    recs = storage.load_store_recs(upload_id)
+    if manifest is None or recs is None or recs.shape[0] == 0:
+        return None, None
+    rec_ops = manifest.get("rec_ops")
+    rec_operands = manifest.get("rec_operands")
+    if rec_ops is None:
+        return None, None
+
+    idxs, labels = [], []
+    for i in range(recs.shape[0]):
+        ops = rec_ops[i]
+        if ops is None or k >= len(ops):
+            continue
+        if kind == "operator":
+            lab = str(ops[k])
+        else:
+            operands = rec_operands[i][k] if (rec_operands[i] is not None and k < len(rec_operands[i])) else []
+            lab = str(operands[slot]) if slot < len(operands) else EMPTY
+        idxs.append(i); labels.append(lab)
+
+    if not idxs:
+        return None, None
+    idxs = np.array(idxs)
+    if idxs.size > max_recs:
+        pick = np.random.default_rng(0).choice(idxs.size, max_recs, replace=False)
+        pick.sort()
+        idxs = idxs[pick]
+        labels = [labels[j] for j in pick]
+    return np.asarray(recs[idxs], dtype=np.float64), labels
 
 
 def signal_for_filter(upload_id: str, clauses: list, aggregator: str = "mean",

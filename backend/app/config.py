@@ -38,6 +38,12 @@ FRONTEND_DIR = BASE_DIR.parent / "frontend"
 EXPLORER_MAX_POINTS = _env_int("ZAPDOS_EXPLORER_MAX_POINTS", 4000)
 # Per-file mean traces retained (one representative waveform per npz file).
 EXPLORER_FILES_CAP = _env_int("ZAPDOS_EXPLORER_FILES_CAP", 8_000)
+
+# Raw (un-averaged) full recordings retained for the harmonic sweep, which needs
+# real single-shot traces to estimate a statistically meaningful envelope NICV.
+SWEEP_RECS_PER_FILE = _env_int("ZAPDOS_SWEEP_RECS_PER_FILE", 24)
+SWEEP_RECS_CAP = _env_int("ZAPDOS_SWEEP_RECS_CAP", 3000)
+SWEEP_MAX_RECS = _env_int("ZAPDOS_SWEEP_MAX_RECS", 240)   # per-sweep compute cap
 # Individual (un-averaged) full recordings retained across the whole dataset.
 EXPLORER_RECS_CAP = _env_int("ZAPDOS_EXPLORER_RECS_CAP", 1_500)
 # How many recordings per file are offered as candidates to the recording pool.

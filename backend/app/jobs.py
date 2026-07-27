@@ -77,6 +77,13 @@ class AggregatorStore:
         self.native_len: List[int] = []
         self.file_names: List[str] = []
         self.seen = 0
+        # raw single-shot recordings (reservoir) for the harmonic sweep, each
+        # carrying its own file's parsed instructions so class labels are exact
+        # regardless of the (separately reservoired) per-file explorer store.
+        self.recs: List[np.ndarray] = []
+        self.rec_ops: List[object] = []
+        self.rec_operands: List[object] = []
+        self.rec_seen = 0
 
     def _target_len(self, native: int) -> int:
         if self.L is None:
@@ -119,11 +126,36 @@ class AggregatorStore:
             self.native_len[slot] = native
             self.file_names[slot] = file_name
 
+        # Reservoir-sample a few raw full recordings (reconstructed from segments)
+        # so the harmonic sweep has real single-shot traces; each carries its own
+        # operators/operands for exact, reservoir-independent class labelling.
+        ops_arr = np.array([op for op, _ in parsed], dtype=object)
+        operands_list = [list(operands) for _, operands in parsed]
+        n_rec = segments[0].shape[0]
+        take = min(n_rec, config.SWEEP_RECS_PER_FILE)
+        rows = (self.rng.choice(n_rec, take, replace=False) if n_rec > take else range(n_rec))
+        for r in rows:
+            self.rec_seen += 1
+            full_r = np.concatenate([s[r] for s in segments])
+            full_r = _resample_1d(full_r, L).astype(np.float32)
+            if len(self.recs) < config.SWEEP_RECS_CAP:
+                self.recs.append(full_r)
+                self.rec_ops.append(ops_arr)
+                self.rec_operands.append(operands_list)
+            else:
+                j = int(self.rng.integers(0, self.rec_seen))
+                if j < config.SWEEP_RECS_CAP:
+                    self.recs[j] = full_r
+                    self.rec_ops[j] = ops_arr
+                    self.rec_operands[j] = operands_list
+
     def finalize(self):
         L = self.L or 0
         na = len(self.aggs)
         stacks = (np.asarray(self.agg_stacks, dtype=np.float32)
                   if self.agg_stacks else np.zeros((0, na, L), np.float32))
+        recs = (np.asarray(self.recs, dtype=np.float32)
+                if self.recs else np.zeros((0, L), np.float32))
 
         def _obj_array(items):
             arr = np.empty(len(items), dtype=object)
@@ -140,8 +172,17 @@ class AggregatorStore:
             "bounds": _obj_array(self.bounds),
             "n_instr": np.array(self.n_instr, dtype=np.int32),
             "native_len": np.array(self.native_len, dtype=np.int32),
+            "rec_ops": _obj_array(self.rec_ops),
+            "rec_operands": _obj_array(self.rec_operands),
         }
-        return stacks, manifest
+        return stacks, recs, manifest
+
+    def global_mean(self):
+        """Average of the per-file mean-aggregator traces (for f_clk estimation)."""
+        if not self.agg_stacks:
+            return None
+        mi = self.aggs.index("mean") if "mean" in self.aggs else 0
+        return np.mean([s[mi] for s in self.agg_stacks], axis=0)
 
 
 def file_moments(segments: List[np.ndarray], L: int):
@@ -184,6 +225,7 @@ def process_upload(upload_id: str) -> None:
     processed = 0
     total_recordings = 0
     max_instr = 0
+    fs = None                      # sample rate (from a metadata npz, if present)
     total = len(npz_files)
 
     storage.update_upload(upload_id, stage="analyzing", progress=0.05)
@@ -192,6 +234,12 @@ def process_upload(upload_id: str) -> None:
         try:
             with np.load(path, allow_pickle=True) as data:
                 if "traces" not in data or "instructions" not in data:
+                    # e.g. a metadata file: harvest the sample rate if it has one.
+                    if fs is None and "samplerate" in data:
+                        try:
+                            fs = float(np.asarray(data["samplerate"]).ravel()[0])
+                        except Exception:
+                            pass
                     skipped += 1
                     continue
                 traces = data["traces"]
@@ -242,6 +290,13 @@ def process_upload(upload_id: str) -> None:
     class_defs = multi.compute()
     operators = sorted(op_counter, key=lambda o: -op_counter[o])
     peak_nicv = max((d["peak_nicv"] for d in class_defs), default=0.0)
+
+    # Estimate the clock fundamental from the FFT of the global mean trace. When
+    # no sample rate is known we work in cycles/sample (fs = 1).
+    from . import sweep as _sweep
+    gmean = store.global_mean()
+    f_clk_est, fs_used = _sweep.estimate_fclk(gmean, fs)
+
     results = {
         "n_points": L,
         "layout": first_layout,
@@ -256,6 +311,9 @@ def process_upload(upload_id: str) -> None:
         "default_class_def": class_defs[0]["id"] if class_defs else None,
         "peak_nicv": peak_nicv,
         "aggregators": leakage.AGGREGATORS,
+        "fs": fs_used,
+        "fs_known": fs is not None,
+        "f_clk_est": f_clk_est,
         "params": {
             "explorer_resolution": int(L or 0),
             "explorer_files_cap": config.EXPLORER_FILES_CAP,
@@ -264,8 +322,8 @@ def process_upload(upload_id: str) -> None:
     }
 
     storage.update_upload(upload_id, stage="saving", progress=0.94)
-    stacks, manifest = store.finalize()
-    storage.save_store(upload_id, stacks, None, manifest)
+    stacks, recs, manifest = store.finalize()
+    storage.save_store(upload_id, stacks, recs, manifest)
     storage.save_results(upload_id, results)
 
     if not config.KEEP_EXTRACTED:

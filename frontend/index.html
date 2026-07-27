@@ -60,6 +60,7 @@
         <button data-tab="leakage" class="tab">Leakage</button>
         <button data-tab="explorer" class="tab">Waveform Explorer</button>
         <button data-tab="wavelet" class="tab">Wavelet Lab</button>
+        <button data-tab="sweep" class="tab">Harmonic Sweep</button>
         <button data-tab="comments" class="tab">Comments <span id="commentBadge" class="badge" hidden>0</span></button>
       </nav>
 
@@ -199,6 +200,43 @@
             </div>
           </div>
           <div id="wvCompareGrid" class="compare-grid"></div>
+        </div>
+      </div>
+
+      <!-- HARMONIC SWEEP -->
+      <div class="tab-panel" data-panel="sweep" hidden>
+        <div class="card controls">
+          <h3>Harmonic leakage sweep</h3>
+          <p class="hint">A power trace is a clock carrier plus harmonics,
+             amplitude-modulated by switching activity — each harmonic is a copy of
+             the same leak with a different SNR. This demodulates every clock
+             harmonic with a complex-Morlet wavelet and measures how much it leaks
+             (NICV) at each quality factor Q. Higher harmonics allow a more
+             selective filter while still resolving cycles — the <b>Q ≲ k</b> rule.</p>
+          <div class="control-row" id="sweepControls"></div>
+          <div class="controls-actions">
+            <button id="runSweep" class="btn primary">Run sweep</button>
+            <span id="sweepInfo" class="run-info"></span>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Leakage vs (harmonic, Q)</h3>
+            <p class="hint">Peak NICV of the demodulated envelope. Dashed line is
+               <code>Q = k</code>; cells on/below it resolve individual cycles.</p>
+            <div id="sweepHeatmap" class="chart tall"></div>
+          </div>
+          <div class="card">
+            <h3>Best harmonic — where it leaks</h3>
+            <div id="sweepBest" class="attack-stat"></div>
+            <div id="sweepCurve" class="chart"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Demodulated class envelopes at the best (harmonic, Q)</h3>
+          <p class="hint">Mean envelope per class at the winning harmonic — where
+             these fan apart is where that field leaks.</p>
+          <div id="sweepTemplates" class="chart"></div>
         </div>
       </div>
 

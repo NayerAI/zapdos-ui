@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, explorer, jobs, storage, wavelets
+from . import config, explorer, jobs, storage, sweep, wavelets
 
 app = FastAPI(title="Zapdos — Instruction Leakage Analysis", version="0.1.0")
 
@@ -222,6 +222,54 @@ def query_wavelet_diff(upload_id: str, q: WaveletDiffQuery):
     return wavelets.scalogram_difference(sa, sb, q.label_a, q.label_b, q.wavelet,
                                          q.num_scales, q.min_scale, q.max_scale,
                                          q.normalize, q.logpower)
+
+
+# ---------------------------------------------------------------------------
+# Harmonic sweep
+# ---------------------------------------------------------------------------
+@app.get("/api/uploads/{upload_id}/sweep/meta")
+def sweep_meta(upload_id: str):
+    res = storage.load_results(upload_id)
+    if res is None:
+        raise HTTPException(409, "results not ready")
+    defs = [{"id": d["id"], "label": d["label"], "n_classes": d["n_classes"],
+             "peak_nicv": d["peak_nicv"]} for d in res.get("class_defs", [])]
+    return {
+        "fs": res.get("fs", 1.0),
+        "fs_known": res.get("fs_known", False),
+        "f_clk_est": res.get("f_clk_est"),
+        "n_points": res.get("n_points"),
+        "class_defs": defs,
+        "default_class_def": res.get("default_class_def"),
+        "has_recordings": storage.load_store_recs(upload_id) is not None,
+    }
+
+
+class SweepQuery(BaseModel):
+    class_def: str
+    fs: Optional[float] = None
+    f_clk: float
+    k_min: int = 1
+    k_max: int = 12
+    q_values: List[float] = [1, 2, 3, 4, 6, 8]
+    c: float = 1.0
+
+
+@app.post("/api/uploads/{upload_id}/sweep")
+def run_sweep(upload_id: str, q: SweepQuery):
+    if not storage.get_upload(upload_id):
+        raise HTTPException(404, "upload not found")
+    if not q.f_clk or q.f_clk <= 0:
+        raise HTTPException(400, "f_clk must be positive")
+    recs, labels = explorer.recordings_for_class_def(upload_id, q.class_def, config.SWEEP_MAX_RECS)
+    if recs is None:
+        raise HTTPException(400, "no raw recordings for this class definition")
+    k_lo = max(1, int(q.k_min))
+    k_hi = min(int(q.k_max), k_lo + 31)                 # cap sweep width
+    k_list = list(range(k_lo, k_hi + 1))
+    q_list = [float(x) for x in q.q_values][:12] or [1.0]
+    fs = q.fs if q.fs and q.fs > 0 else 1.0
+    return sweep.harmonic_sweep(recs, labels, fs, q.f_clk, k_list, q_list, q.c)
 
 
 # ---------------------------------------------------------------------------

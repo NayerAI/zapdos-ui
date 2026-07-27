@@ -58,6 +58,18 @@ in one streaming pass with small memory.
   count and range, mean-centering and log-power. **Mark traces as "compare"** to
   view several scalograms side by side, or switch to **Difference (A − B)** to see
   a signed scalogram-difference heatmap of two traces.
+- **Harmonic sweep** — a power trace is a clock carrier + harmonics, AM-modulated
+  by switching activity, so each harmonic is a copy of the same leak at a different
+  SNR. The sweep demodulates every clock harmonic *k* with a complex-Morlet
+  (`cmorB-C`) wavelet tuned to *k·f_clk* (a band-pass + Hilbert envelope) and
+  measures the **NICV of that envelope** at each quality factor *Q*, over a chosen
+  NICV class. It renders a **leakage heatmap over (harmonic, Q)** with the
+  **Q ≲ k** cycle-resolving boundary (a filter rings for ~Q carrier cycles, so
+  higher harmonics afford more selectivity), the winning (k, Q) and where it leaks
+  in time, and the demodulated class envelopes. The sample rate is read from a
+  metadata npz when present and `f_clk` is auto-estimated from the trace FFT (both
+  overridable). `cmorB-C` has centre frequency ≈ C and `Q ≈ 1.9·C·√B`, so
+  `B = (Q/1.9C)²` and the scale for *f* is `a = C·fs/f`.
 - **Comments** — attach notes to each uploaded dataset.
 
 ---
@@ -131,7 +143,9 @@ layout and resolution are shown on each dataset's **Overview** tab.
 `DELETE /api/comments/{id}` · `GET /api/uploads/{id}/explorer/meta` ·
 `POST /api/uploads/{id}/waveforms` (clauses + aggregator) ·
 `POST /api/uploads/{id}/traces` (filtered trace list) ·
-`POST /api/uploads/{id}/wavelet` (file_index or clauses) · `GET /api/wavelets/options`
+`POST /api/uploads/{id}/wavelet` (file_index or clauses) ·
+`POST /api/uploads/{id}/wavelet/diff` · `GET /api/wavelets/options` ·
+`GET /api/uploads/{id}/sweep/meta` · `POST /api/uploads/{id}/sweep`
 
 ---
 
@@ -142,8 +156,9 @@ backend/app/
   main.py       FastAPI routes + static frontend mount
   analysis.py   instruction/operand parsing, trace alignment, NICV/SNR/MI + template attack
   leakage.py    multi-class-def full-trace NICV engine + recording aggregators
-  wavelets.py   CWT scalogram + multilevel DWT
-  explorer.py   aggregator/clause queries + trace listing over the per-file store
+  wavelets.py   CWT scalogram (+ difference) + multilevel DWT
+  sweep.py      clock-harmonic × Q envelope-NICV sweep + f_clk estimation
+  explorer.py   aggregator/clause queries, trace listing, sweep recordings
   jobs.py       background pipeline: extract → stream → class defs + aggregator store
   storage.py    SQLite (uploads, comments) + on-disk store/results
   config.py     env-driven tunables

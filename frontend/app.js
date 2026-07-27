@@ -70,8 +70,19 @@ const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString());
 // --------------------------------------------------------------------------
 const state = {
   uploads: [], current: null, results: null, meta: null, waveletOpts: null,
-  selectedDef: null, wvSelected: null, wvCompare: [], wvTraces: [],
+  selectedDef: null, wvSelected: null, wvCompare: [], wvTraces: [], sweepMeta: null,
 };
+
+// Format a frequency for display (Hz -> kHz/MHz/GHz, or cycles/sample if unknown).
+function fmtHz(hz, known) {
+  if (hz == null) return "–";
+  if (!known) return `${Number(hz).toPrecision(3)} cyc/sample`;
+  const a = Math.abs(hz);
+  if (a >= 1e9) return `${(hz / 1e9).toFixed(3)} GHz`;
+  if (a >= 1e6) return `${(hz / 1e6).toFixed(2)} MHz`;
+  if (a >= 1e3) return `${(hz / 1e3).toFixed(1)} kHz`;
+  return `${hz.toFixed(1)} Hz`;
+}
 
 // --------------------------------------------------------------------------
 // upload list + polling
@@ -179,6 +190,7 @@ async function selectUpload(id, keepTab = false) {
       renderLeakage();
       buildExplorerControls();
       buildWaveletControls();
+      buildSweepControls();
     } catch (e) { toast("Could not load results: " + e.message, "err"); }
   } else {
     startPolling();
@@ -785,6 +797,123 @@ function drawDwt(container, res) {
   Plotly.react(container, traces, layout, CONFIG);
   $("#waveletInfo").textContent =
     `${res.wavelet} · level ${res.level}/${res.max_level} · approx + ${res.details.length} detail bands`;
+}
+
+// --------------------------------------------------------------------------
+// HARMONIC SWEEP
+// --------------------------------------------------------------------------
+async function buildSweepControls() {
+  const row = $("#sweepControls");
+  try { state.sweepMeta = await api(`/api/uploads/${state.current}/sweep/meta`); }
+  catch (e) { row.innerHTML = `<span class="empty-note">${esc(e.message)}</span>`; return; }
+  const m = state.sweepMeta;
+  row.innerHTML = "";
+
+  if (!m.has_recordings || !m.class_defs.length) {
+    row.innerHTML = `<span class="empty-note">No raw recordings or class definitions
+      available for a sweep (re-upload to enable).</span>`;
+    return;
+  }
+
+  row.appendChild(fieldSelect("swDef", "NICV class",
+    m.class_defs.map((d) => [d.id, `${d.label} (${d.n_classes} classes)`])));
+  $("#swDef").value = m.default_class_def || m.class_defs[0].id;
+
+  const known = m.fs_known;
+  const fsF = el("div", "field");
+  fsF.innerHTML = `<label>Sample rate ${known ? "(Hz)" : "(cyc/sample=1)"}</label>
+    <input id="swFs" type="number" value="${m.fs}" step="any" style="width:150px" />`;
+  row.appendChild(fsF);
+
+  const fcF = el("div", "field");
+  fcF.innerHTML = `<label>Clock f_clk ${known ? "(Hz)" : "(cyc/sample)"} · auto</label>
+    <input id="swFclk" type="number" value="${m.f_clk_est ?? ""}" step="any" style="width:150px" />`;
+  row.appendChild(fcF);
+
+  row.appendChild(numField("swKmin", "k min", 1, 1, 32));
+  row.appendChild(numField("swKmax", "k max", 12, 1, 32));
+
+  const qF = el("div", "field");
+  qF.innerHTML = `<label>Q values (comma)</label>
+    <input id="swQ" type="text" value="1, 2, 3, 4, 6, 8" style="width:150px" />`;
+  row.appendChild(qF);
+
+  row.appendChild(numField("swC", "cmor C", 1, 0.1, 10));
+
+  $("#runSweep").onclick = runSweep;
+  $("#sweepInfo").textContent = m.fs_known
+    ? `fs ${fmtHz(m.fs, true)} · f_clk auto ≈ ${fmtHz(m.f_clk_est, true)}`
+    : `normalized units · f_clk auto ≈ ${fmtHz(m.f_clk_est, false)}`;
+}
+
+async function runSweep() {
+  const q = ($("#swQ").value || "").split(",").map((s) => Number(s.trim())).filter((n) => n > 0);
+  const body = {
+    class_def: $("#swDef").value,
+    fs: Number($("#swFs").value) || 1,
+    f_clk: Number($("#swFclk").value),
+    k_min: Number($("#swKmin").value) || 1,
+    k_max: Number($("#swKmax").value) || 12,
+    q_values: q.length ? q : [1, 2, 3, 4, 6, 8],
+    c: Number($("#swC").value) || 1,
+  };
+  if (!body.f_clk) { toast("Set a clock frequency (f_clk)", "err"); return; }
+  $("#sweepInfo").textContent = "sweeping…";
+  try {
+    const res = await jpost(`/api/uploads/${state.current}/sweep`, body);
+    drawSweep(res);
+  } catch (e) { toast("Sweep error: " + e.message, "err"); $("#sweepInfo").textContent = ""; }
+}
+
+function drawSweep(res) {
+  if (!res.available) { toast(res.reason || "sweep unavailable", "err"); $("#sweepInfo").textContent = res.reason || ""; return; }
+  const known = state.sweepMeta.fs_known;
+
+  // Heatmap: leakage over (harmonic k, Q) + the Q = k feasibility line.
+  const heat = {
+    type: "heatmap", z: res.leakage, x: res.harmonics, y: res.q_values,
+    colorscale: HEATSCALE, zmin: 0, colorbar: { title: "NICV", tickfont: PLOT_FONT, thickness: 10 },
+    hovertemplate: "k=%{x}, Q=%{y}: peak NICV %{z:.3f}<extra></extra>",
+  };
+  const qmax = res.q_values[res.q_values.length - 1];
+  const line = {
+    type: "scatter", mode: "lines", name: "Q = k",
+    x: res.harmonics, y: res.harmonics.map((k) => Math.min(k, qmax)),
+    line: { color: "#e66767", width: 1.5, dash: "dash" }, hoverinfo: "skip",
+  };
+  Plotly.react("sweepHeatmap", [heat, line], baseLayout({
+    showlegend: true, margin: { l: 48, r: 10, t: 8, b: 44 },
+    xaxis: { ...AXIS, title: "harmonic k", dtick: 1 },
+    yaxis: { ...AXIS, title: "quality factor Q" },
+  }), CONFIG);
+
+  // Best summary + NICV-over-time at the winner.
+  const b = res.best;
+  $("#sweepBest").innerHTML = `<div><div class="big">${(b.peak_nicv * 100).toFixed(1)}%</div>
+    <div class="lbl">peak NICV · harmonic <b>k=${b.k}</b> (${fmtHz(b.center_freq, known)}) ·
+    Q=${b.q} · ${esc(b.wavelet)}</div></div>`;
+  const axis = [...Array(res.best_nicv_curve.length).keys()];
+  Plotly.react("sweepCurve", [{
+    type: "scatter", mode: "lines", x: axis, y: res.best_nicv_curve,
+    line: { color: ACCENT, width: 1.6 }, fill: "tozeroy", fillcolor: "rgba(245,217,10,.10)",
+    hovertemplate: "sample %{x}: NICV %{y:.4f}<extra></extra>",
+  }], baseLayout({ showlegend: false,
+    shapes: [{ type: "line", x0: b.peak_sample, x1: b.peak_sample, yref: "paper", y0: 0, y1: 1,
+      line: { color: "#e66767", width: 1, dash: "dot" } }],
+    xaxis: { ...AXIS, title: "sample (full trace)" }, yaxis: { ...AXIS, title: "NICV" },
+  }), CONFIG);
+
+  // Demodulated class-mean envelopes at the best (k, Q).
+  const traces = res.classes.map((c, i) => ({
+    type: "scatter", mode: "lines", name: c, x: axis, y: res.best_templates[c],
+    line: { color: colorFor(i), width: 1.4 },
+  }));
+  Plotly.react("sweepTemplates", traces, baseLayout({
+    xaxis: { ...AXIS, title: "sample (full trace)" }, yaxis: { ...AXIS, title: "envelope |CWT|" },
+  }), CONFIG);
+
+  $("#sweepInfo").textContent =
+    `${res.n_recordings} recordings · ${res.classes.length} classes · best k=${b.k}, Q=${b.q}`;
 }
 
 // --------------------------------------------------------------------------
